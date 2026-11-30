@@ -148,3 +148,14 @@ def test_compose_intelligence_worker_has_cpu_image_storage_and_no_gpu_override()
     assert service["environment"] == compose["services"]["worker"]["environment"]
     assert "deploy" not in service and "devices" not in service
     assert "intelligence-worker" not in gpu["services"]
+
+
+def test_compose_services_restart_unless_stopped_in_both_profiles():
+    root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((root / "docker-compose.yml").read_text(encoding="utf-8"))
+    gpu = yaml.safe_load((root / "docker-compose.gpu.yml").read_text(encoding="utf-8"))
+
+    for name in ("backend", "worker", "intelligence-worker", "frontend", "redis"):
+        assert compose["services"][name]["restart"] == "unless-stopped", name
+    for name, service in gpu["services"].items():
+        assert "restart" not in service, name

@@ -63,6 +63,51 @@ docker compose up -d --build
 
 `Stop Services` preserves SQLite, Redis volume data, uploads, and outputs. The launcher does not expose `docker compose down -v` or automatic reset.
 
+## Automatic Recovery After a PC Restart
+
+When Docker Desktop starts after Windows sign-in, `restart: unless-stopped` brings back the five
+containers that were running before the restart. Containers stopped with the launcher's
+`Stop Services` button (`docker compose stop`) stay stopped. Containers that repeatedly exit on
+startup can enter a restart loop. Docker's automatic restarts do not guarantee `depends_on` order.
+
+The bridge runs on the Windows host, so Compose cannot bring it back. Register a Windows Task
+Scheduler task named `AutoClipper Codex Bridge` to run at sign-in under your own account. Codex and
+Claude sign-ins belong to that account, so the task cannot use SYSTEM. The task runs from the
+repository root with this command:
+
+```text
+pythonw.exe -c "from launcher.controller import LauncherController; LauncherController('.').ensure_codex_bridge_running(timeout=30)"
+```
+
+Run the following in PowerShell from the repository root:
+
+```powershell
+$taskName = 'AutoClipper Codex Bridge'
+$repoRoot = (Get-Location).Path
+$account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$pythonw = (Get-Command pythonw.exe -CommandType Application -ErrorAction Stop).Source
+$action = New-ScheduledTaskAction -Execute $pythonw -WorkingDirectory $repoRoot -Argument '-c "from launcher.controller import LauncherController; LauncherController(''.'').ensure_codex_bridge_running(timeout=30)"'
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $account
+$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal
+```
+
+Start the task, then check that the bridge reports `ready`. Recheck the status file after the
+bridge has had time to start.
+
+```powershell
+Start-ScheduledTask -TaskName 'AutoClipper Codex Bridge'
+(Get-Content -Raw .\storage\codex_bridge\status.json | ConvertFrom-Json).state
+```
+
+To remove the sign-in task:
+
+```powershell
+Unregister-ScheduledTask -TaskName 'AutoClipper Codex Bridge'
+```
+
+Docker Desktop and the bridge both require Windows sign-in to start.
+
 ## High-quality Mode
 
 High-quality rendering uses local processing and the host login bridge.

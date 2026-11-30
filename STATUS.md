@@ -983,3 +983,14 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 検証（ローカル）: 追加テスト（押した位置での保存・記録、収まらない位置の拒否、別場面で戻る、プレビュー、frontendの表示・押した位置の計算・依頼内容）。ruff成功、backend全件テスト 2626 passed / 34 skipped、frontend test・lint・typecheck・build成功。
 - 検証（実データのコピー）: 2本目の frame_04（横顔）と frame_06（目を閉じた顔）のコピーで、らでんの顔の位置を指定すると、らでん中心の半身になることを描画で確認した。
 - 未確認: 稼働環境の画面での操作と保存結果。
+
+## 2026-12-01 task-259 PC再起動後の自動復帰
+- 目的: Windowsへのログオン後に5コンテナとホスト側中継を復帰させ、PC再起動後も定時のYouTube同期・自己分析を実行できるようにする。
+- 変更: `docker-compose.yml` の5サービスに `restart: unless-stopped` を追加。`backend/tests/test_intelligence_worker.py` で5サービスの設定とGPU上書きに `restart` がないことを検証。`docs/WINDOWS_LAUNCHER.md` に復帰条件、本人アカウントでのログオンタスクの登録・確認・削除手順を追加。
+- 検証（ローカル）: Ruff 0.16.10の全指定範囲と、PowerShellコマンド例3件の構文チェックが成功。追加テストは現行の設定で成功し、変更前の設定およびGPU側で再起動ポリシーを上書きした設定を検出した。
+- backendテスト: 全件は2626 passed / 34 skipped / 1 failed。指定3ファイルは91 passed / 0 skipped / 1 failed。いずれも既存の `test_background_bridge_survives_parent_job_close` が失敗。単独再実行でlauncherの `detached_process_start_invalid_response` と、子プロセスの `child.pid` が作られないことを確認した。
+- 再確認（Claude、担当のサンドボックス外）: 指定3ファイルは92 passed。上の1件の失敗は担当の実行環境内だけで起きた。
+- 検証（隔離Compose）: 専用プロジェクト `ac-task259` で、GPU上書きを含む設定の5サービスすべてに `restart: unless-stopped` が出ることを確認。redisだけをポート公開なしで起動し、プロセス終了後に自動で再起動すること（再起動回数1）、`compose stop` の後は止まったままであることを確認。確認後にプロジェクトとボリュームを削除した。稼働コンテナは操作していない。
+- 中継のタスク（稼働PC）: `AutoClipper Codex Bridge` をログオン時・本人アカウントで登録。待ちの無い状態で中継を止め、タスクの手動実行で ready に戻ることを確認した（pid 40700→34676）。
+- 未確認: Docker Desktopの再起動・PCの再起動を通した5コンテナの復帰、ログオン時の自動実行。稼働環境への反映は未実施。
+- 反映時の注意: `up -d` でコンテナの作り直しが入る。反映前に両キュー、実行中ジョブ、中継のrequests／processingを確認する。中継の再起動は不要（launcher・契約の変更なし）。
