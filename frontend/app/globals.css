@@ -230,7 +230,8 @@ body {
   .subtitle-review-screen .subtitle-review-grid[data-clip-type="normal"] .subtitle-review-editors > section { display: grid; grid-column: 3; grid-row: 2; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; border-top: 1px solid #d4d4d4; }
   .subtitle-review-screen .subtitle-review-grid[data-clip-type="normal"] .subtitle-review-editors > section > div { min-height: 0; overflow-y: auto; border-right: 1px solid #d4d4d4; }
   .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-area { padding: 4px; container-type: size; justify-content: center; background: #000; }
-  .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-chrome { max-width: none; width: min(100%, calc((100cqh - 114px) * 16 / 9)); align-self: flex-start; }
-  .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-fit { flex: none; background: transparent; }
-  .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-fit > div { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  /* Fit the video to the height left after the controls, which wrap to a second row in narrower columns. */
+  .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-chrome { max-width: none; width: 100%; height: 100%; align-self: stretch; }
+  .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-fit { flex: 1; min-height: 0; container-type: size; background: transparent; }
+  .subtitle-review-grid[data-clip-type="normal"] .subtitle-video-fit > div { width: min(100%, calc(100cqh * 16 / 9)); height: auto; aspect-ratio: 16 / 9; }
 }
