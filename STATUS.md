@@ -994,3 +994,12 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 中継のタスク（稼働PC）: `AutoClipper Codex Bridge` をログオン時・本人アカウントで登録。待ちの無い状態で中継を止め、タスクの手動実行で ready に戻ることを確認した（pid 40700→34676）。
 - 未確認: Docker Desktopの再起動・PCの再起動を通した5コンテナの復帰、ログオン時の自動実行。稼働環境への反映は未実施。
 - 反映時の注意: `up -d` でコンテナの作り直しが入る。反映前に両キュー、実行中ジョブ、中継のrequests／processingを確認する。中継の再起動は不要（launcher・契約の変更なし）。
+
+## 2026-12-03 task-260 字幕確認の一括修正欄と確定欄を小さくする
+- 目的: 字幕確認の右列で、字幕一覧に使える縦のスペースを増やす。
+- 変更: `frontend/components/SubtitleBulkCorrection.tsx` と `frontend/components/subtitleReview/ReviewSubtitleSegments.tsx` で、語句選択時の一行表示から一括修正フォームを開く。字幕で次の選択や入力をすると通知を消し、有効な取り消しは残す。`frontend/components/subtitleReview/ReviewActions.tsx` で、未保存件数・確定・次のclipを一行にし、状態に応じて説明を表示する。
+- テスト変更: `frontend/tests/` の `confirmedCaptionSaveButton.test.ts`、`confirmedSubtitleProtection.test.ts`、`subtitleAnytime.test.ts`、`subtitleBulkAnytime.test.ts`、`subtitleOnlyAuto.test.ts`。
+- Claude追補: 字幕を打ち始めたら一括修正の1行表示を消す処理を `ReviewSubtitleSegments.tsx` に1行追加（選択した語句の打ち直しで1行表示が残らないように）。
+- ローカル検証: Codex実行環境では `test`・`build` が子プロセス起動の `spawn EPERM` で停止したため、Claudeがworktreeで再実行し、`npm --workspace frontend run test`・`lint`・`typecheck`・`build` すべて成功。
+- 画面確認（worktreeの開発サーバー 3260番＋稼働backendの読み取りのみ、非GETは遮断して0件）: 既存の字幕確認中ジョブで、幅1600px／330pxとも、選択なしでは一括修正欄が出ない、語句選択で1行表示のみ、押すと入力欄が開く、選択を打ち直すと1行表示が消える、確定欄は1行（高さ約53px）を確認。
+- 未確認: 稼働環境への反映後の見え方、一括修正の反映・取り消しの実操作（保存を伴うため未実施。既存テストで検出）。

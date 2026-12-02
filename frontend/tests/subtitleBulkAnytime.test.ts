@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { SubtitleBulkCorrectionForm } from "../components/SubtitleBulkCorrection";
 import { ReviewSubtitleSegments } from "../components/subtitleReview/ReviewSubtitleSegments";
 import { useSubtitleEditing as actions } from "../lib/subtitleReview/hooks/useSubtitleEditing";
 import { bulkEditableSegments, clipSegmentDrafts } from "../lib/subtitleReview/sharedSegments";
@@ -36,7 +37,24 @@ async function main() {
   const matches = matchingSubtitleCorrections(eligible, clipSegmentDrafts(clip, eligible, drafts), "アカネ", "あかね");
   assert.deepEqual(matches.map(row => row.current), ["アカネを手直し中", "アカネの話"]);
   const render = () => renderToStaticMarkup(React.createElement(ReviewSubtitleSegments, { context, showStyleControls: false }));
-  const markup = render();
+  const selected = render();
+  assert.match(selected, /<button[^>]*>「アカネ」をまとめて修正<\/button>/);
+  assert.match(selected, /aria-label="一括修正の選択を解除"/);
+  assert.doesNotMatch(selected, /一括修正の正しい表記|対象clip：|修正前後を確認/);
+  const selection = context.bulkCorrectionSelection;
+  assert.ok(selection);
+  context.bulkCorrectionSelection = null;
+  assert.doesNotMatch(render(), /aria-label="同じ語句の一括修正"/);
+  context.bulkCorrectionSelection = selection;
+  const renderForm = () => renderToStaticMarkup(React.createElement(SubtitleBulkCorrectionForm, {
+    selection, onSelection: () => {}, clips: review.clips, matches, count: 2, clipCount: 1,
+    disabled: !(context.isSubtitleTextEditable ?? context.isSubtitleEditable), busy: false,
+    draftOnly: true, confirmedClipOnly: true, onApply: () => {}, onClose: () => {},
+  }));
+  const markup = renderForm();
+  assert.match(markup, /2か所・2字幕・1本/);
+  assert.match(markup, /修正前後を確認/);
+  assert.match(markup, /修正後：あかねを手直し中/);
   assert.match(markup, /<input(?=[^>]*aria-label="一括修正の正しい表記")(?![^>]*\sdisabled=)[^>]*>/);
   assert.match(markup, /<button(?![^>]*\sdisabled=)[^>]*>2か所をまとめて下書きへ反映<\/button>/);
   assert.match(markup, /開いているclipだけを修正/);
@@ -44,10 +62,10 @@ async function main() {
   assert.doesNotMatch(markup, /対象clip：[^<]*保護する通常/);
   context.isSubtitleEditable = false;
   context.hasReviewMutationInFlight = true;
-  assert.match(render(), /<input(?=[^>]*aria-label="一括修正の正しい表記")(?![^>]*\sdisabled=)[^>]*>/,
+  assert.match(renderForm(), /<input(?=[^>]*aria-label="一括修正の正しい表記")(?![^>]*\sdisabled=)[^>]*>/,
     "caption autosave must not disable the local bulk draft editor");
   context.isSubtitleTextEditable = false;
-  assert.match(render(), /<input(?=[^>]*aria-label="一括修正の正しい表記")(?=[^>]*\sdisabled=)[^>]*>/,
+  assert.match(renderForm(), /<input(?=[^>]*aria-label="一括修正の正しい表記")(?=[^>]*\sdisabled=)[^>]*>/,
     "other blocking mutations retain their lock");
   context.isSubtitleTextEditable = true;
   context.hasReviewMutationInFlight = false;

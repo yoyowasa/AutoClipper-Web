@@ -80,60 +80,59 @@ export function ReviewClipActions({ context }: { context: SubtitleReviewViewCont
   const canSubmit = savesConfirmedCaptions
     ? context.isSubtitleEditable && !hasReviewMutationInFlight
     : isEditable || (review.subtitleOnlyAuto && selectedClip.automaticDecisionState === "failed" && !hasReviewMutationInFlight);
+  const description = savesConfirmedCaptions
+    ? "入力中は保存しません。編集欄を離れるか、保存ボタンで反映します。確定の解除は不要です。自動処理とプレビューは変更したclipだけ更新します。"
+    : review.subtitleOnlyAuto && selectedClip.automaticDecisionState === "failed"
+      ? "字幕を確定して再試行"
+      : selectedClip.confirmed && !selectedPreviewReady
+        ? "確定済みです。正式プレビューをバックグラウンドで作成中です。他のclipも編集できます。"
+        : selectedClip.confirmed ? "このclipは確定済みです。" : "";
   return (
-    <div className="border-t border-neutral-300 bg-neutral-50 p-4">
-                  {review.subtitleOnlyAuto && selectedClip.confirmed && <button type="button"
-                    className="mb-2 min-h-9 w-full border border-neutral-400 bg-white text-sm" disabled={hasReviewMutationInFlight}
-                    onClick={() => void context.reopenConfirmedClip()}>字幕を直し直す（このclipの自動処理を解除）</button>}
-                  <p className="mb-2 text-xs font-semibold text-amber-800">未保存の変更 {pendingChanges}件</p>
-                  <p className="mb-3 text-xs text-neutral-600">
-                    {review.subtitleOnlyAuto && selectedClip.confirmed ? "入力中は保存しません。編集欄を離れるか、下の保存ボタンで反映します。確定の解除は不要です。自動処理とプレビューは変更したclipだけ更新します。"
-                      : selectedClipHasDirtySegments || selectedClipHasDirtyContent || selectedShortFramingDirty
-                      ? review.subtitleOnlyAuto ? "字幕を確定すると、このclipの自動決定を開始します。詳細編集の変更も保存します。"
-                        : "簡易プレビューで下書きを確認し、確定で字幕・画角・フック・投稿情報をまとめて保存します。"
-                      : review.subtitleOnlyAuto && selectedClip.automaticDecisionState === "failed" ? "字幕を確定して再試行"
-                      : review.subtitleOnlyAuto && !selectedClip.confirmed ? "このclipの字幕を確定"
-                      : selectedClip.confirmed && !selectedPreviewReady
-                        ? "確定済みです。正式プレビューをバックグラウンドで作成中です。他のclipも編集できます。"
-                        : selectedClip.confirmed
-                          ? "このclipは確定済みです。"
-                          : "簡易プレビューで確認し、このclipを確定してください。"}
-                  </p>
-                  <button
-                    className="min-h-11 w-full bg-sky-700 px-4 text-sm font-semibold text-white disabled:bg-neutral-300"
-                    disabled={
-                      !canSubmit ||
-                      (selectedClip.confirmed && selectedClip.automaticDecisionState !== "failed" &&
-                        !selectedClipHasDirtySegments &&
-                        !selectedClipHasDirtyContent && !selectedShortFramingDirty) ||
-                      (!review.subtitleOnlyAuto && (!selectedClipContentDraft?.publicationTitle.trim() || !selectedHookDurationIsValid)) ||
-                      isSavingShortBannerSettings ||
-                      confirmingClipId === selectedClip.id
-                    }
-                    type="button"
-                    data-caption-edit-clip={selectedClip.id}
-                    onClick={() => void confirmSelectedClip()}
-                  >
-                    {savesConfirmedCaptions && context.isSavingConfirmedSubtitles ? "字幕を保存中…"
-                      : confirmingClipId === selectedClip.id
-                      ? "確定中"
-                      : savesConfirmedCaptions ? "字幕の変更を保存"
-                      : review.subtitleOnlyAuto && selectedClip.automaticDecisionState === "failed" ? "自動処理を再試行"
-                      : selectedClip.confirmed &&
-                          !selectedClipHasDirtySegments &&
-                          !selectedClipHasDirtyContent && !selectedShortFramingDirty
-                        ? "このclipは確定済み"
-                        : review.subtitleOnlyAuto
-                          ? selectedClip.type === "short" ? "このショートの字幕を確定" : "この動画の字幕を確定"
-                          : selectedClip.type === "short" ? "このショートを確定" : "この動画を確定"}
-                  </button>
-                  <button type="button" className="mt-2 min-h-9 w-full border border-neutral-400 bg-white text-sm disabled:opacity-40"
-                    disabled={hasReviewMutationInFlight || review.clips.length < 2}
-                    onClick={() => {
-                      const index = review.clips.findIndex(clip => clip.id === selectedClip.id);
-                      selectClip(review.clips[(index + 1) % review.clips.length]);
-                    }}>次のclipへ</button>
-                </div>
+    <div className="border-t border-neutral-300 bg-neutral-50 px-2 py-1.5">
+      {review.subtitleOnlyAuto && selectedClip.confirmed && <button type="button"
+        className="mb-2 min-h-9 w-full border border-neutral-400 bg-white text-sm" disabled={hasReviewMutationInFlight}
+        onClick={() => void context.reopenConfirmedClip()}>字幕を直し直す（このclipの自動処理を解除）</button>}
+      {description && <p className="mb-1 text-xs text-neutral-600">{description}</p>}
+      <div className="flex items-center gap-1">
+        <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-amber-800" title={`未保存の変更 ${pendingChanges}件`}>
+          未保存 {pendingChanges}件
+        </span>
+        <button
+          className="min-h-10 flex-1 whitespace-nowrap bg-sky-700 px-1 text-xs font-semibold text-white disabled:bg-neutral-300"
+          disabled={
+            !canSubmit ||
+            (selectedClip.confirmed && selectedClip.automaticDecisionState !== "failed" &&
+              !selectedClipHasDirtySegments &&
+              !selectedClipHasDirtyContent && !selectedShortFramingDirty) ||
+            (!review.subtitleOnlyAuto && (!selectedClipContentDraft?.publicationTitle.trim() || !selectedHookDurationIsValid)) ||
+            isSavingShortBannerSettings ||
+            confirmingClipId === selectedClip.id
+          }
+          type="button"
+          data-caption-edit-clip={selectedClip.id}
+          onClick={() => void confirmSelectedClip()}
+        >
+          {savesConfirmedCaptions && context.isSavingConfirmedSubtitles ? "字幕を保存中…"
+            : confirmingClipId === selectedClip.id
+            ? "確定中"
+            : savesConfirmedCaptions ? "字幕の変更を保存"
+            : review.subtitleOnlyAuto && selectedClip.automaticDecisionState === "failed" ? "自動処理を再試行"
+            : selectedClip.confirmed &&
+                !selectedClipHasDirtySegments &&
+                !selectedClipHasDirtyContent && !selectedShortFramingDirty
+              ? "このclipは確定済み"
+              : review.subtitleOnlyAuto
+                ? selectedClip.type === "short" ? "このショートの字幕を確定" : "この動画の字幕を確定"
+                : selectedClip.type === "short" ? "このショートを確定" : "この動画を確定"}
+        </button>
+        <button type="button" className="min-h-8 shrink-0 whitespace-nowrap border border-neutral-400 bg-white px-1 text-xs disabled:opacity-40"
+          disabled={hasReviewMutationInFlight || review.clips.length < 2}
+          onClick={() => {
+            const index = review.clips.findIndex(clip => clip.id === selectedClip.id);
+            selectClip(review.clips[(index + 1) % review.clips.length]);
+          }}>次のclipへ</button>
+      </div>
+    </div>
   );
 }
 
