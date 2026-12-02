@@ -89,7 +89,8 @@ async function main() {
     const screen = renderToStaticMarkup(React.createElement(ReviewSubtitleSegments, { context: screenContext, showStyleControls: false }));
     assert.match(screen, /<textarea(?=[^>]*aria-label="追加する字幕")(?![^>]*\sdisabled=)[^>]*>/);
     assert.match(screen, /<button(?![^>]*\sdisabled=)[^>]*>字幕を追加<\/button>/);
-    assert.match(screen, /確定の解除は不要/);
+    assert.match(screen, /確定の操作は不要です/);
+    assert.match(screen, /字幕を直し直す（このclipの自動処理を解除）/);
     assert.doesNotMatch(screen, /次の未確定clipにも反映/);
     screenContext.isSubtitleEditable = false;
     screenContext.isSubtitleTextEditable = true;

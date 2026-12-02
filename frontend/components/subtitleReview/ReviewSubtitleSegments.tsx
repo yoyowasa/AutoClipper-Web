@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { hasSpeakerColor, paintSubtitles, parseRememberedColors, rememberedColorsText, speakerColorKey, speakerColors,
   subtitlesBetween, writeRememberedColors, type SpeakerColor } from "../../lib/subtitleReview/speakerColors";
 import { captionRowKey } from "../../lib/subtitleReview/captionAutosave";
@@ -28,6 +28,7 @@ function rememberColors(character: string, colors: SpeakerColor[]) {
 
 export function ReviewSubtitleSegments({ context, showStyleControls = true }: { context: SubtitleReviewViewContext; showStyleControls?: boolean }) {
   // Colour buttons: the last painted row anchors a Shift+click range; colours are remembered per character in this browser.
+  const [captionInteraction, setCaptionInteraction] = useState(0);
   const colorAnchorRef = useRef<string | null>(null);
   const character = context.review?.characterPresetName ?? "";
   const rememberedText = useSyncExternalStore(watchColors, () => rememberedColorsText(colorStorage(), character), () => "");
@@ -178,6 +179,7 @@ export function ReviewSubtitleSegments({ context, showStyleControls = true }: { 
                 <div data-caption-edit-clip={selectedClip.id}><SubtitleBulkCorrection draftOnly
                   key={`${review.jobId}:${confirmedBulkClip ? selectedClip.id : "unconfirmed"}`} confirmedClipOnly={confirmedBulkClip}
                   selection={bulkCorrectionSelection} onSelection={setBulkCorrectionSelection}
+                  captionInteraction={captionInteraction}
                   segments={bulkSegments} clips={review.clips}
                   drafts={confirmedBulkClip ? clipSegmentDrafts(selectedClip, bulkSegments, context.rawDrafts) : context.rawDrafts}
                   disabled={!(context.isSubtitleTextEditable ?? isSubtitleEditable)}
@@ -265,6 +267,9 @@ export function ReviewSubtitleSegments({ context, showStyleControls = true }: { 
                             data-caption-edit-clip={selectedClip.id}
                             value={drafts[segment.id] ?? segment.text}
                             onInput={(event) => {
+                              setCaptionInteraction(current => current + 1);
+                              // Typing over a selection means a direct edit, so drop the bulk-correction prompt.
+                              setBulkCorrectionSelection(null);
                               // Mirror pre-edit text too, so an older save reply cannot replace an active IME composition.
                               if ((event.nativeEvent as InputEvent).isComposing) updateDraft(segment.id, event.currentTarget.value);
                             }}
@@ -277,6 +282,7 @@ export function ReviewSubtitleSegments({ context, showStyleControls = true }: { 
                               setSegmentCursor({ id: segment.id, offset: Array.from(field.value.slice(0, field.selectionStart)).length });
                               const source = field.value.slice(field.selectionStart, field.selectionEnd).trim();
                               if (source && source.length <= 200) {
+                                setCaptionInteraction(current => current + 1);
                                 setBulkCorrectionSelection((current) =>
                                   current?.segmentId === segment.id && current.source === source ? current
                                     : { segmentId: segment.id, source, replacement: "" });

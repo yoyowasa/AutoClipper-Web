@@ -39,12 +39,32 @@ function fixture(type: "normal" | "short") {
 }
 
 async function main() {
+  const ordinary = fixture("short").context;
+  const clip = ordinary.selectedClip!;
+  clip.confirmed = false;
+  const renderActions = () => renderToStaticMarkup(React.createElement(ReviewClipActions, { context: ordinary }));
+  assert.match(renderActions(), /未保存 4件/);
+  assert.doesNotMatch(renderActions(), /<p[^>]*>/);
+  ordinary.review.subtitleOnlyAuto = false;
+  assert.doesNotMatch(renderActions(), /<p[^>]*>/);
+  ordinary.review.subtitleOnlyAuto = true;
+  clip.automaticDecisionState = "failed";
+  assert.match(renderActions(), /<p[^>]*>字幕を確定して再試行<\/p>/);
+  clip.automaticDecisionState = "ready";
+  clip.confirmed = true;
+  assert.match(renderActions(), /<p[^>]*>入力中は保存しません。/);
+  ordinary.selectedClipHasDirtySegments = false;
+  ordinary.selectedPreviewReady = false;
+  assert.match(renderActions(), /<p[^>]*>[^<]*正式プレビューをバックグラウンドで作成中です/);
+  ordinary.selectedPreviewReady = true;
+  assert.match(renderActions(), /<p[^>]*>このclipは確定済みです。<\/p>/);
+
   const previousFetch = globalThis.fetch;
   try {
     for (const type of ["normal", "short"] as const) {
       const { context, clip, other, segments, state, draft } = fixture(type);
       const markup = () => renderToStaticMarkup(React.createElement(ReviewClipActions, { context }));
-      assert.match(markup(), /未保存の変更 4件/);
+      assert.match(markup(), /未保存 4件/);
       for (const status of ["awaiting_review", "render_queued", "rendering", "completed"] as const) {
         context.review.state = status;
         assert.match(markup(), /<button(?![^>]*\sdisabled=)[^>]*>字幕の変更を保存<\/button>/, `${type}/${status}`);

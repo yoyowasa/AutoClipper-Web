@@ -33,7 +33,7 @@ const context = {
 const controls = renderToStaticMarkup(React.createElement(ReviewRenderControls, { context }));
 assert.ok(!controls.includes("<button"), "no extra render confirmation in subtitle-only flow");
 const confirmation = renderToStaticMarkup(React.createElement(ReviewClipActions, { context }));
-assert.match(confirmation, /このclipの字幕を確定/);
+assert.match(confirmation, /<button(?![^>]*\sdisabled=)[^>]*>この動画の字幕を確定<\/button>/);
 assert.match(confirmation, /<button(?![^>]*\sdisabled=)[^>]*>この動画の字幕を確定<\/button>/);
 clip.confirmed = true;
 clip.automaticDecisionState = "failed";
