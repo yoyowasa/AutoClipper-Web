@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { createElement } from "react";
+import React, { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Dispatch, SetStateAction } from "react";
-import { SubtitleBulkCorrection } from "../components/SubtitleBulkCorrection";
+import { matchingSubtitleCorrections } from "../lib/subtitleBulkCorrection";
+import { SubtitleBulkCorrectionForm } from "../components/SubtitleBulkCorrection";
 import { useSubtitleEditing as createSubtitleEditing } from "../lib/subtitleReview/hooks/useSubtitleEditing";
 import { useReviewMutations as createReviewMutations } from "../lib/subtitleReview/hooks/useReviewMutations";
 import { useReviewConfirmation as createReviewConfirmation } from "../lib/subtitleReview/hooks/useReviewConfirmation";
@@ -11,6 +12,8 @@ import { contentDraftForClip } from "../lib/subtitleReview/drafts";
 import { readReviewDraft, writeReviewDraft, reviewDraftFingerprint } from "../lib/subtitleReview/draftStorage";
 import { bulkEditableSegments, clipSegmentDrafts, clipDirtySegmentIds, sharedSubtitleNotice, segmentDraftKey } from "../lib/subtitleReview/sharedSegments";
 import type { SubtitleReviewClip, SubtitleReviewDocument, SubtitleReviewSegment } from "../lib/types";
+
+Object.assign(globalThis, { React });
 
 function state<T>(initial: T) {
   const cell = { value: initial, set: (() => {}) as Dispatch<SetStateAction<T>> };
@@ -32,9 +35,11 @@ async function main() {
   const eligible = bulkEditableSegments(review);
   assert.deepEqual(eligible.map(s => s.id), ["shared"]);
   assert.deepEqual(eligible[0].affectedClipIds, [short.id, short2.id]);
-  const markup = renderToStaticMarkup(createElement(SubtitleBulkCorrection, {
-    segments: eligible, clips: review.clips, drafts: {}, disabled: false, draftOnly: true,
-    selection: { segmentId: "shared", source: "アカネ", replacement: "あかね" }, onSelection: () => {}, onSave: async () => {}
+  const selection = { segmentId: "shared", source: "アカネ", replacement: "あかね" };
+  const markup = renderToStaticMarkup(createElement(SubtitleBulkCorrectionForm, {
+    matches: matchingSubtitleCorrections(eligible, {}, selection.source, selection.replacement),
+    clips: review.clips, count: 1, clipCount: 2, disabled: false, busy: false, draftOnly: true, confirmedClipOnly: false,
+    selection, onSelection: () => {}, onApply: () => {}, onClose: () => {},
   }));
   assert.match(markup, /確定済みのclipは対象外/);
   assert.match(markup, /編集中ショート/);
