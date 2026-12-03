@@ -64,7 +64,7 @@ def test_confirmed_decisions_reuses_queue_for_explicit_framing_reset(monkeypatch
     assert len(queue.calls) == 1
     function, args, kwargs = queue.calls[0]
     assert function is run_confirmed_clip_decisions and args == ("job", "clip", "revision")
-    assert kwargs["job_timeout"] == 5400 and kwargs["unique"] is True
+    assert kwargs["job_timeout"] == 5400 + queue_module.thumbnail_copy_retry_allowance() and kwargs["unique"] is True
     assert kwargs.get("framing_only", False) is framing_only
 
 
@@ -440,3 +440,12 @@ def test_title_hook_enqueue_keeps_active_same_input(
     )
 
     assert queue.calls == []
+
+
+def test_thumbnail_copy_timeouts_cover_every_attempt():
+    from app.jobs import queue as queue_module
+    from app.scoring.codex_title_hook_suggestions import DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS
+    from app.scoring.thumbnail_copy import THUMBNAIL_COPY_MAX_ATTEMPTS
+
+    assert queue_module.thumbnail_copy_generation_timeout() >= THUMBNAIL_COPY_MAX_ATTEMPTS * DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS
+    assert queue_module.thumbnail_copy_retry_allowance() == (THUMBNAIL_COPY_MAX_ATTEMPTS - 2) * DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS

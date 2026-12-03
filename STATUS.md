@@ -1029,3 +1029,15 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 未確認: ビルド全工程、稼働環境での取得回数とbackend負荷の実測。
 - Claude検証: worktreeで `npm --workspace frontend run test`・`lint`・`typecheck`・`build` すべて成功。開発サーバー（3263番＋稼働backendの読み取りのみ、非GET遮断0件）で job_a669… の字幕確認を45秒開き、取得は字幕確認2回・プレビュー動画2回・タイトル・フック案1回で止まることを確認（同時刻の稼働版は字幕確認を1分に約30回取得、backend CPU約92%）。
 - 制限: 保存済みのタイトル・フック案が無い（404）と分かったclipは、同じ画面を開いている間は再確認しない。後から別経路で案ができた場合は再読み込みで表示される。
+
+
+## 2026-12-03 task-264 サムネ文言の検証で不合格なら作り直す
+
+- 目的は、確定字幕の「もっかい」を「２回」に言い換えた案が根拠検証に落ちても、合格する文言で確定後の自動処理を続けること。
+- `backend/app/jobs/thumbnail_copy.py` と `backend/app/scoring/thumbnail_copy.py` で、候補ごとの不合格理由を前回応答とともに渡し、初回を含め最大5回生成する。上限では各回で合格した案を集約し、合格案があれば推薦を確定する。数値・引用・ID・主見出し・人物名の検証を維持する。
+- `backend/app/jobs/automatic_thumbnail_copy.py` と完成後の生成経路で、状態ファイルの `attempts` に試行番号、不合格案の文言と理由を保存する。生成応答は3案を要求し、公開する候補の状態・呼び出し元・画面は1〜3案に対応する。
+- 自動処理の追加待ち時間は既存の `backend/app/jobs/timeouts.py` の式で通常クリップ1本につき1,200秒。最終検査の再生成分も上限に連動する。
+- 検証は `backend/tests/test_thumbnail_copy.py`、`backend/tests/test_automatic_thumbnail_copy.py`、`backend/tests/test_final_output_repairs.py`。Ruff 0.16.10 の `ruff check . ../launcher ../scripts` は成功。関連3ファイルの pytest は45件成功。backend 全件は2,662件成功、1件失敗、2件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は子プロセスの `child.pid` が生成されず、単独再実行でも再現した。2件のメディア統合テストは ffprobe が利用できずスキップ。
+- 未確認は稼働での再試行（Claude が実施）。完成後の手動生成経路には変更対象外の `queue.py` に360秒の固定上限があり、応答待ちが長い場合は5回まで到達できない。手動経路の待ち時間調整は Claude への引き継ぎ。
+- Claude追補: 試行が最大5回になったため、`backend/app/jobs/queue.py` で、完成後の手動サムネ文言生成の上限（固定360秒）を試行回数×Codex応答上限＋60秒に、確定後の自動決定の上限に増えた3回分の待ち時間を加えた。`tests/test_job_queue.py` の期待値を更新し、上限が全試行を覆うテストを追加。
+- Claude検証（ローカル worktree）: 関連5ファイル 77件成功。全件は `PYTHONPATH=..` で `test_windows_launcher.py` を除き 2577 passed・34 skipped（launcher のテストは担当環境と同じく子プロセスの都合で除外、CIで確認）。ruff は手元の版が lock と違うためCIで確認。

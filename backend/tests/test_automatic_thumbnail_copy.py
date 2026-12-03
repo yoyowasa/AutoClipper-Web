@@ -106,18 +106,18 @@ def test_subject_retry_failure_visible_and_not_retried_on_same_input(client, mon
     generator = SimpleNamespace(generate=generate)
     batch, metadata = render(case, generator)
     assert batch.failures == []
-    assert len(calls) == 2 and "correction" in calls[1]
+    assert len(calls) == (2 if correct_retry else 5) and "correction" in calls[1]
     assert metadata["thumbnail_copy_source"] == ("automatic" if correct_retry else "fallback")
     if not correct_retry:
         assert metadata["thumbnail_copy_selected_id"] is None
         assert metadata["thumbnail_line1"] == "初期の文言"
-        assert "1回作り直し" in metadata["thumbnail_copy_error"]
+        assert "4回作り直し" in metadata["thumbnail_copy_error"]
         assert any("初期文言" in w for w in metadata["thumbnail_warnings"])
         response = client.get(f"/api/jobs/{case.review.job_id}/results")
         assert response.status_code == 200
         assert response.json()["normalClips"][0]["thumbnailWarnings"] == metadata["thumbnail_warnings"]
     render(case, generator)
-    assert len(calls) == 2
+    assert len(calls) == (2 if correct_retry else 5)
 
 
 def test_manual_copy_preserved_but_subtitle_only_edit_generates(client, monkeypatch):  # noqa: F811
@@ -198,7 +198,7 @@ def test_timeout_reserves_bounded_generation_only_for_new_auto(client, monkeypat
     case = prepare(client, monkeypatch)
     monkeypatch.setattr(timeouts, "SessionLocal", case.factory)
     monkeypatch.setattr(timeouts, "get_storage_paths", lambda: case.storage)
-    assert timeouts.automatic_thumbnail_copy_timeout(case.review.job_id) == 480
+    assert timeouts.automatic_thumbnail_copy_timeout(case.review.job_id) == 1200
     with case.factory() as db:
         db.get(Job, case.review.job_id).settings_json = {"automationMode": "auto"}
         db.commit()
@@ -228,3 +228,54 @@ def test_completed_manual_edit_replaces_automatic_decision_and_record(client, mo
     assert record["revision"] == 2 and record["thumbnailLine2"] == "人が編集した文言"
     choices = [c for c in record["choiceHistory"] if c["kind"] == "thumbnail" and c["stage"] == "applied"]
     assert choices[-1]["source"] == "manual" and choices[-1]["selectedIds"] == []
+
+
+@pytest.mark.parametrize("outcome", ["repaired", "partial", "accumulated", "none"])
+def test_confirmed_numeric_rejection_retries_and_saves_only_valid_copy(client, monkeypatch, outcome):  # noqa: F811
+    case = prepare(client, monkeypatch)
+    case.review.segments[0].text = "イヴ・クラインはもっかい百均に走りまして。"
+    calls = []
+
+    def generate(payload, images):
+        calls.append(payload)
+        result = result_for(payload)
+        if outcome == "repaired" and len(calls) == 2:
+            return result
+        for item in result.suggestions[:3 if outcome == "none" else 2]:
+            item.heading = "百均２回の結末"
+        result.suggestions[2].lower = "百均へ走る"
+        if outcome == "accumulated" and len(calls) > 1:
+            result.suggestions[2].heading = "百均２回の結末"
+            result.suggestions[1].heading = "もう一度百均へ"
+            result.suggestions[1].lower = "その理由は？"
+        return result
+
+    batch, metadata = render(case, SimpleNamespace(generate=generate))
+    assert batch.failures == []
+    assert len(calls) == (2 if outcome == "repaired" else 5)
+    correction = calls[1]["correction"]
+    assert "copy_1 の heading '百均２回の結末' の数値 '2'" in correction["reason"]
+    assert "「もう一回」を「２回」のように数字へ言い換えない" in correction["instruction"]
+    assert correction["previousResponse"]["suggestions"][0]["heading"] == "百均２回の結末"
+
+    with case.factory() as db:
+        export = db.get(ExportItem, "exp_thumbnail_style")
+        state = read_copy_state(copy_state_path(case.storage, export))
+    assert len(state["attempts"]) == len(calls)
+    assert state["attempts"][0]["rejections"][0]["heading"] == "百均２回の結末"
+    assert correction["reason"].startswith(state["attempts"][0]["rejections"][0]["reasons"][0])
+    assert all("２回" not in item["heading"] for item in state["suggestions"])
+    if outcome == "none":
+        assert state["state"] == "failed"
+        assert state["suggestions"] == []
+        assert metadata["thumbnail_copy_source"] == "fallback"
+    else:
+        assert state["state"] == "ready"
+        assert len(state["suggestions"]) == {"repaired": 3, "partial": 1, "accumulated": 2}[outcome]
+        assert state["recommendedId"] == metadata["thumbnail_copy_selected_id"]
+        assert metadata["thumbnail_copy_source"] == "automatic"
+        if outcome == "partial":
+            assert state["suggestions"][0]["lower"] == "百均へ走る"
+        if outcome == "accumulated":
+            assert [item["lower"] for item in state["suggestions"]] == ["百均へ走る", "その理由は？"]
+            assert metadata["thumbnail_line2"] == "その理由は？"

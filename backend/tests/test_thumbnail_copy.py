@@ -147,11 +147,14 @@ def test_rejects_ungrounded_or_stale_generation(client, invalid):  # noqa: F811
     def generate(payload, images):
         output = generated(payload)
         if invalid == "foreign_segment":
-            output.suggestions[0].evidence[0].segment_id = "foreign"
+            for item in output.suggestions:
+                item.evidence[0].segment_id = "foreign"
         elif invalid == "invented_quote":
-            output.suggestions[0].evidence[0].quote = "宝くじが当たった"
+            for item in output.suggestions:
+                item.evidence[0].quote = "宝くじが当たった"
         elif invalid == "invented_number":
-            output.suggestions[0].heading = "１００万円"
+            for item in output.suggestions:
+                item.heading = "１００万円"
         else:
             case.video.write_bytes(b"new published video")
         return output
@@ -249,7 +252,7 @@ def seed_subject(client):  # noqa: F811
 
 @pytest.mark.parametrize("violation", ["unknown_name", "missing_name", "heading_only"])
 @pytest.mark.parametrize("repair", ["success", "still_invalid", "empty_name"])
-def test_subject_violation_retries_once_and_exposes_failure_reason(client, violation, repair):  # noqa: F811
+def test_subject_violation_retries_and_exposes_failure_reason(client, violation, repair):  # noqa: F811
     case = seed_subject(client)
     calls = []
 
@@ -259,7 +262,7 @@ def test_subject_violation_retries_once_and_exposes_failure_reason(client, viola
         result = subject_result(payload)
         if len(calls) == 2 and repair == "success":
             return result
-        if len(calls) == 2 and repair == "empty_name":
+        if len(calls) >= 2 and repair == "empty_name":
             result.subject_name = ""
             for item in result.suggestions:
                 item.heading = "人物紹介"
@@ -279,14 +282,15 @@ def test_subject_violation_retries_once_and_exposes_failure_reason(client, viola
     run_thumbnail_copy_generation(
         *case.queued[-1], session_factory=case.factory, paths=case.storage, generator=SimpleNamespace(generate=generate)
     )
-    assert len(calls) == 2
+    assert len(calls) == (2 if repair == "success" else 5)
     assert calls[1]["segments"] == calls[0]["segments"]
     assert calls[1]["publicationTitle"] == calls[0]["publicationTitle"]
     assert calls[1]["correction"]["reason"]
     assert calls[1]["correction"]["previousResponse"]["subjectName"]
     assert "upperかlower" in calls[1]["correction"]["instruction"]
     state = client.get(endpoint).json()
-    if repair == "success":
+    if repair == "success" or violation != "unknown_name":
+        assert len(state["suggestions"]) == (3 if repair == "success" else 2)
         assert state["state"] == "ready", state
         assert state["subjectName"] == "イヴ・クライン"
         assert state["error"] is None
@@ -295,7 +299,7 @@ def test_subject_violation_retries_once_and_exposes_failure_reason(client, viola
         assert state["state"] == "failed", state
         assert state["suggestions"] == []
         assert "人物名" in state["error"]
-        assert "1回作り直し" in state["error"]
+        assert "4回作り直し" in state["error"]
 
 
 def test_no_subject_does_not_require_name_or_retry(client):  # noqa: F811

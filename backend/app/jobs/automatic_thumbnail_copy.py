@@ -53,19 +53,20 @@ def confirmed_thumbnail_copy(review, clip, paths, generator=None, *, retry_faile
                      "requestId": content_hash, "error": None}
             write_copy_state(path, state)
     if generate:
+        attempts = []
         try:
             active = generator or CodexThumbnailCopyGenerator(
                 storage_root=paths.root, job_id=review.job_id, clip_id=f"thumb_{clip.id}",
                 model=os.environ.get("CODEX_TITLE_HOOK_MODEL", "codex-default"),
             )
-            result = generate_validated_copy(active, payload)
-            state.update(**result.model_dump(by_alias=True), state="ready")
+            result = generate_validated_copy(active, payload, attempts=attempts)
+            state.update(**result, state="ready")
         except Exception as exc:
             error = str(exc) if type(exc) is ValueError or isinstance(exc, ThumbnailCopySubjectError) else (
                 "サムネ文言を生成できませんでした。Codexの接続を確認して再生成してください。"
             )
             state.update(state="failed", error=error, errorType=type(exc).__name__)
-        write_copy_state(path, state)
+        write_copy_state(path, {**state, "attempts": attempts})
         state = read_copy_state(path)
     if state["state"] != "ready":
         state.update(state="failed", error=state.get("error") or "サムネ文言の自動生成が中断されました。")
