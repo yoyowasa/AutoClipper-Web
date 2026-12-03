@@ -67,3 +67,6 @@ frontend/public/fonts/local/*
 
 # Local thumbnail design source; runtime template uses background.png.
 backend/app/assets/thumbnail_templates/raden_normal_v1/base.png
+
+# Local-only credentials for helper tools (e.g. Instagram cookies.txt); never commit.
+local_secrets/
