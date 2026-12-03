@@ -16,6 +16,8 @@ RAW_TRANSCRIPT_FILENAME = "raw_transcript_segments.json"
 TRANSCRIPT_POSTPROCESS_SUMMARY_FILENAME = "transcript_postprocess_summary.json"
 _ELLIPSIS_RUN = r"(?:[…‥]+|[.．]{2,}|・{3,})"
 _ELLIPSIS = re.compile(rf"[、,\t \u3000]*{_ELLIPSIS_RUN}(?:[、,\t \u3000]*{_ELLIPSIS_RUN})*[、,\t \u3000]*")
+_JAPANESE_CHARACTER = r"[\u3041-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\u3005-\u3007\u3008-\u3011\uff61-\uff9f。、]"
+_JAPANESE_INTERWORD_SPACE = re.compile(rf"(?<={_JAPANESE_CHARACTER}) (?={_JAPANESE_CHARACTER})")
 
 KNOWN_TRANSCRIPT_ARTIFACT_REPAIRS: dict[str, str] = {
     "農من": "能面",
@@ -111,7 +113,8 @@ def _normalize_unicode(text: str) -> str:
 
 
 def _normalize_whitespace(text: str) -> str:
-    return re.sub(r"[^\S\r\n]+", " ", text).strip()
+    collapsed = re.sub(r"[^\S\r\n]+", " ", text).strip()
+    return _JAPANESE_INTERWORD_SPACE.sub("", collapsed)
 
 
 def fullwidth_transcript_text(text: str) -> str:
