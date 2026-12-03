@@ -1,11 +1,12 @@
 "use client";
 
 import { segmentDraftKey } from "../sharedSegments";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { getTitleHookSuggestions, requestTitleHookSuggestions } from "../../api";
 import type { SubtitleReviewSegment } from "../../types";
 import { canonicalSuggestionDraft, sha256Hex } from "../suggestions";
 import type { SubtitleReviewContext } from "./context";
+import { startReviewPoll } from "./useReviewDocumentEffects";
 
 export function useAutomaticTitleSuggestions(context: Pick<SubtitleReviewContext,
     "jobId"
@@ -136,9 +137,36 @@ export function useAutomaticTitleSuggestions(context: Pick<SubtitleReviewContext
   }, [drafts, jobId, review]);
 }
 
+type SuggestionLookup = ReturnType<typeof getTitleHookSuggestions>;
+
+export function loadStoredSuggestion(
+  lookups: Map<string, SuggestionLookup>,
+  jobId: string,
+  clipId: string
+): SuggestionLookup {
+  const key = JSON.stringify([jobId, clipId]);
+  const existing = lookups.get(key);
+  if (existing) return existing;
+
+  const request = getTitleHookSuggestions(jobId, clipId).then(
+    (response) => {
+      // A 404 is final for hydration. A later generation installs its own record.
+      if (response) lookups.delete(key);
+      return response;
+    },
+    (error: unknown) => {
+      lookups.delete(key);
+      throw error;
+    }
+  );
+  lookups.set(key, request);
+  return request;
+}
+
 export function useSuggestionHydration(context: Pick<SubtitleReviewContext,
     "jobId"
     | "selectedSuggestionClipId"
+    | "review"
     | "selectedSuggestionRecord"
     | "selectedSuggestionInputSnapshot"
     | "suggestionRequestGenerationRef"
@@ -148,6 +176,7 @@ export function useSuggestionHydration(context: Pick<SubtitleReviewContext,
     | "suggestionHydrationRetryVersion">) {
   const {
     jobId,
+    review,
     selectedSuggestionClipId,
     selectedSuggestionRecord,
     selectedSuggestionInputSnapshot,
@@ -157,8 +186,13 @@ export function useSuggestionHydration(context: Pick<SubtitleReviewContext,
     setTitleHookSuggestionRecords,
     suggestionHydrationRetryVersion
   } = context;
+  const lookups = useRef(new Map<string, SuggestionLookup>());
+  // In manual review, automatic generation already looks up stored suggestions.
+  const shouldHydrate = Boolean(review && review.jobId === jobId &&
+    (review.subtitleOnlyAuto || review.state !== "awaiting_review"));
   useEffect(() => {
     if (
+      !shouldHydrate ||
       !jobId ||
       !selectedSuggestionClipId ||
       selectedSuggestionRecord
@@ -173,7 +207,7 @@ export function useSuggestionHydration(context: Pick<SubtitleReviewContext,
       (suggestionRequestGenerationRef.current[clipId] ?? 0) + 1;
     suggestionRequestGenerationRef.current[clipId] = requestGeneration;
     void Promise.all([
-      getTitleHookSuggestions(jobId, clipId),
+      loadStoredSuggestion(lookups.current, jobId, clipId),
       sha256Hex(canonicalSuggestionDraft(selectedSuggestionSegments))
     ])
       .then(([response, currentDraftHash]) => {
@@ -183,13 +217,7 @@ export function useSuggestionHydration(context: Pick<SubtitleReviewContext,
         ) {
           return;
         }
-        if (!response) {
-          retryTimeoutId = window.setTimeout(
-            () => setSuggestionHydrationRetryVersion((current) => current + 1),
-            15000
-          );
-          return;
-        }
+        if (!response) return;
         setTitleHookSuggestionRecords((current) => ({
           ...current,
           [clipId]: {
@@ -223,7 +251,8 @@ export function useSuggestionHydration(context: Pick<SubtitleReviewContext,
     selectedSuggestionInputSnapshot,
     selectedSuggestionRecord,
     selectedSuggestionSegments,
-    suggestionHydrationRetryVersion
+    suggestionHydrationRetryVersion,
+    shouldHydrate
   ]);
 }
 
@@ -242,6 +271,7 @@ export function useSuggestionStatusPoll(context: Pick<SubtitleReviewContext,
     selectedSuggestionRequestGeneration,
     setTitleHookSuggestionRecords
   } = context;
+  const inFlight = useRef(false);
   useEffect(() => {
     if (
       !jobId ||
@@ -253,26 +283,20 @@ export function useSuggestionStatusPoll(context: Pick<SubtitleReviewContext,
       return;
     }
     let active = true;
-    let pollInFlight = false;
     const clipId = selectedSuggestionClipId;
     const expectedInputHash = selectedSuggestionInputHash;
     const requestGeneration = selectedSuggestionRequestGeneration;
-    const pollSuggestions = () => {
-      if (pollInFlight) {
-        return;
-      }
-      pollInFlight = true;
-      void getTitleHookSuggestions(jobId, clipId)
+    const stopPolling = startReviewPoll(inFlight, () =>
+      getTitleHookSuggestions(jobId, clipId)
         .then((response) => {
-          if (!active || !response) {
-            return;
-          }
+          if (!active) return;
+          if (!response) stopPolling();
           setTitleHookSuggestionRecords((current) => {
             const currentRecord = current[clipId];
             if (!currentRecord || currentRecord.requestGeneration !== requestGeneration) {
               return current;
             }
-            if (response.inputHash !== expectedInputHash) {
+            if (!response || response.inputHash !== expectedInputHash) {
               return {
                 ...current,
                 [clipId]: {
@@ -281,8 +305,9 @@ export function useSuggestionStatusPoll(context: Pick<SubtitleReviewContext,
                     ...currentRecord.response,
                     state: "failed",
                     suggestions: [],
-                    error:
-                      "別の字幕内容から再生成されました。現在の字幕からもう一度生成してください。"
+                    error: response
+                      ? "別の字幕内容から再生成されました。現在の字幕からもう一度生成してください。"
+                      : "投稿案が見つかりませんでした。もう一度生成してください。"
                   }
                 }
               };
@@ -298,16 +323,12 @@ export function useSuggestionStatusPoll(context: Pick<SubtitleReviewContext,
         })
         .catch(() => {
           // Keep polling after a transient network error. The worker state remains authoritative.
-        })
-        .finally(() => {
-          pollInFlight = false;
-        });
-    };
-    pollSuggestions();
-    const intervalId = window.setInterval(pollSuggestions, 1500);
+        }),
+      true
+    );
     return () => {
       active = false;
-      window.clearInterval(intervalId);
+      stopPolling();
     };
     // Preserve original dependencies: these setters/refs are stable useSubtitleReviewState outputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps

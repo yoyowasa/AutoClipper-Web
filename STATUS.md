@@ -1017,3 +1017,15 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 影響: 次の操作に移った後は一括修正を取り消せない。その場合は該当字幕を手で直す（未確定clipの下書きは確定まで保存されない）。
 - 検証: `npm --workspace frontend run test`・`lint`・`typecheck`・`build` 成功。開発サーバー（3262番＋稼働backendの読み取りのみ、非GET遮断0件）で、語句を選択→入力欄で反映→通知と取り消しが出る→次の語句を選ぶと取り消しが消えて1行表示だけになる、を確認。表示状態の単体テストは追加していない（既存テストは静的描画のみで状態遷移を扱えないため）。
 - 未確認: 稼働環境への反映後の見え方。
+
+
+## 2026-12-03 task-263 字幕確認画面の取り直しを必要な時だけにする
+
+- 目的: 字幕確認画面の不要な取得と遅い取得の重複を抑え、backend の負荷を下げる。
+- 変更: `frontend/lib/subtitleReview/automaticStatus.ts` と `hooks/useReviewDocumentEffects.ts`、`hooks/useSubtitleReviewDocument.ts`。字幕・自動決定・プレビュー・書き出し・再生URLの待機条件に絞り、フック映像更新と文書ポーリングの実行中判定を共有した。
+- 変更: `hooks/useReviewConfirmation.ts`。確定応答に待機状態がなく、新たに確定したclipの自動決定が idle の場合に限り、保存直後に1回取得する。queued 等が応答に含まれる場合は既存の状態監視に引き継ぐ。
+- 変更: `hooks/useTitleHookSuggestionEffects.ts`。保存済み案の取得をclipごとにまとめ、404後の再取得を止めた。生成状態の定期取得は1件ずつとし、404で停止する。生成の再試行操作と一時的な通信エラーの再試行を維持した。
+- 検証: `frontend/tests/automaticReviewStatus.test.ts` と `subtitleReviewActions.test.ts` に待機条件・取得の重複防止・404・確定応答の回帰確認を追加した。`npm --workspace frontend run lint` と `typecheck` は成功。`test` はesbuild起動時に `spawn EPERM` で停止したため、TypeScriptの `transpileModule` を使いNode.jsで全59テストファイルを個別実行し、59件成功・0件失敗。`build` はコンパイル成功後、型検査の子プロセス起動時に `spawn EPERM` で停止した。
+- 未確認: ビルド全工程、稼働環境での取得回数とbackend負荷の実測。
+- Claude検証: worktreeで `npm --workspace frontend run test`・`lint`・`typecheck`・`build` すべて成功。開発サーバー（3263番＋稼働backendの読み取りのみ、非GET遮断0件）で job_a669… の字幕確認を45秒開き、取得は字幕確認2回・プレビュー動画2回・タイトル・フック案1回で止まることを確認（同時刻の稼働版は字幕確認を1分に約30回取得、backend CPU約92%）。
+- 制限: 保存済みのタイトル・フック案が無い（404）と分かったclipは、同じ画面を開いている間は再確認しない。後から別経路で案ができた場合は再読み込みで表示される。
