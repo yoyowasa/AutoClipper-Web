@@ -1041,3 +1041,10 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 未確認は稼働での再試行（Claude が実施）。完成後の手動生成経路には変更対象外の `queue.py` に360秒の固定上限があり、応答待ちが長い場合は5回まで到達できない。手動経路の待ち時間調整は Claude への引き継ぎ。
 - Claude追補: 試行が最大5回になったため、`backend/app/jobs/queue.py` で、完成後の手動サムネ文言生成の上限（固定360秒）を試行回数×Codex応答上限＋60秒に、確定後の自動決定の上限に増えた3回分の待ち時間を加えた。`tests/test_job_queue.py` の期待値を更新し、上限が全試行を覆うテストを追加。
 - Claude検証（ローカル worktree）: 関連5ファイル 77件成功。全件は `PYTHONPATH=..` で `test_windows_launcher.py` を除き 2577 passed・34 skipped（launcher のテストは担当環境と同じく子プロセスの都合で除外、CIで確認）。ruff は手元の版が lock と違うためCIで確認。
+
+## 2026-12-03 task-265 メイン文字起こしで直前の文を手がかりにしない
+
+- 語尾の「ー」が後続の字幕に連鎖するのを抑える。依頼時の実動画比較（700秒、turbo、ja、beam 5）では、直前文の参照ありで307区間中22.8%、参照なしで269区間中5.9%に語尾「ー」が出た。参照なしでは「努力」「袋小路」の誤認識が解消し、内容の欠落は観測されなかった。一部に日本語の単語間空白が出た。
+- `backend/app/audio/transcribe_faster_whisper.py` のメイン経路で `condition_on_previous_text=False` を指定した。`backend/app/audio/transcript_postprocess.py` では、空白正規化が有効なときに日本語文字に挟まれた空白を除去する。英単語間・英数字と日本語の境界の空白、改行、単語時刻を維持する。
+- `backend/tests/test_transcribe_faster_whisper.py`、`backend/tests/test_transcript_gap_repair.py`、`backend/tests/test_transcript_postprocess.py` で、モデルへの引数と空白・単語時刻の扱いを検証した。Ruff 0.16.10 の `ruff check . ../launcher ../scripts` と関連5ファイルの pytest 118件が成功。全件は `PYTHONPATH=..` で `python -m pytest -q -rs --tb=short` を実行し、2,633件成功、1件失敗、34件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は task-264 の記録と同様に `child.pid` が生成されず失敗した。34件は FFmpeg／ffprobe を利用できずスキップした。
+- 未確認は、別の動画での語尾「ー」の割合と単語間空白の出方。既存ジョブの字幕は変わらない（新しく文字起こしするジョブのみ）。稼働環境での確認は未実施。

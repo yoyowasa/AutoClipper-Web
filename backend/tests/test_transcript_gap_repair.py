@@ -167,13 +167,13 @@ def test_missing_word_times_skips_without_loading_model(tmp_path):
     assert result == baseline and summary["reason"] == "word_timestamps_unavailable"
 
 
-def test_engine_reuses_model_and_base_transcription_keeps_default_context(tmp_path, monkeypatch):
+def test_engine_reuses_model_and_base_transcription_disables_previous_text_context(tmp_path, monkeypatch):
     model = Model([segment(0, 1, "前"), spoken_segment(31, 40, "その後も普通の会話が続きます")])
     engine = FasterWhisperTranscriptionEngine(language="ja")
     engine._model = model
     monkeypatch.setattr(engine, "_resolve_runtime", lambda: SimpleNamespace(actual_device="cpu"))
     baseline = engine.transcribe(wav(tmp_path))
-    assert "condition_on_previous_text" not in model.calls[0][1]
+    assert model.calls[0][1]["condition_on_previous_text"] is False
     engine.repair_gaps(wav(tmp_path), baseline, duration=40, silence=[])
     assert len(model.calls) == 2 and model.calls[1][1]["condition_on_previous_text"] is False
 

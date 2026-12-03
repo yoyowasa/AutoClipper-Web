@@ -158,6 +158,7 @@ class FasterWhisperTranscriptionEngine:
                 beam_size=self.beam_size,
                 language=self.language,
                 word_timestamps=True,
+                condition_on_previous_text=False,
             )
             result = [segment_from_faster_whisper(segment) for segment in segments]
             self._transcription_seconds = time.monotonic() - transcription_started
