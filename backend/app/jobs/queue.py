@@ -422,7 +422,10 @@ def thumbnail_copy_retry_allowance() -> int:
 
 
 def enqueue_thumbnail_copy(export_id: str, request_id: str) -> None:
-    get_queue().enqueue(run_thumbnail_copy_generation, export_id, request_id, job_timeout=thumbnail_copy_generation_timeout(), job_id=f"thumbnail-copy-{request_id}")
+    get_queue().enqueue(
+        run_thumbnail_copy_generation, export_id, request_id,
+        job_timeout=thumbnail_copy_generation_timeout(), job_id=f"thumbnail-copy-{request_id}",
+    )
 
 
 def get_enqueue_thumbnail_copy() -> Callable[[str, str], None]:
@@ -457,7 +460,8 @@ def enqueue_confirmed_clip_decisions(job_id: str, clip_id: str, revision: str, *
         return
     try:
         queue.enqueue(run_confirmed_clip_decisions, job_id, clip_id, revision,
-                      job_timeout=job_media_timeout(job_id, clip_id=clip_id) + 1800 + thumbnail_copy_retry_allowance(), job_id=rq_id, unique=True,
+                      job_timeout=job_media_timeout(job_id, clip_id=clip_id) + 1800 + thumbnail_copy_retry_allowance(),
+                      job_id=rq_id, unique=True,
                       **({"framing_only": True} if framing_only else {}))
     except DuplicateJobError:
         return
