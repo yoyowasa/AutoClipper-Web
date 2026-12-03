@@ -8,7 +8,7 @@ from app.scoring.codex_title_hook_suggestions import CodexTitleHookSuggestionGen
 
 
 THUMBNAIL_COPY_PROMPT_VERSION = "thumbnail_copy_v4"
-THUMBNAIL_COPY_MAX_ATTEMPTS = 2
+THUMBNAIL_COPY_MAX_ATTEMPTS = 5
 THUMBNAIL_COPY_PROMPT = f"""プロンプト版: {THUMBNAIL_COPY_PROMPT_VERSION}
 確定済みの通常動画に使う日本語サムネイル文言を3案作成する。
 
@@ -185,27 +185,38 @@ def validate_copy_subject(result: ThumbnailCopyResult, segments: list[dict], pub
     if not name:
         return
     if not name.strip() or not (name in publication_title or any(name in segment["text"] for segment in segments)):
-        raise ThumbnailCopySubjectError("人物名が字幕・公開タイトルの表記と一致しません。")
-    if any(name not in item.upper and name not in item.lower for item in result.suggestions):
-        raise ThumbnailCopySubjectError("3案すべての主見出し上行か下行に、話の中心の人物名が必要です。小見出しだけでは不十分です。")
+        raise ThumbnailCopySubjectError(f"人物名 {name!r} が字幕・公開タイトルの表記と一致しません。")
+    for item in result.suggestions:
+        if name not in item.upper and name not in item.lower:
+            raise ThumbnailCopySubjectError(
+                f"{item.id} の upper {item.upper!r}・lower {item.lower!r} に人物名 {name!r} がありません。"
+                "3案すべての主見出し上行か下行に必要です。小見出しだけでは不十分です。"
+            )
 
 
 def validate_copy_evidence(result: ThumbnailCopyResult, segments: list[dict]) -> None:
     if {item.id for item in result.suggestions} != {"copy_1", "copy_2", "copy_3"}:
         raise ValueError("文言候補のIDが重複しています。再生成してください。")
-    by_id = {item["segmentId"]: item["text"] for item in segments}
     for suggestion in result.suggestions:
-        if not suggestion.upper.strip():
-            raise ValueError("主見出しが空欄です。再生成してください。")
-        evidence_texts = []
-        for evidence in suggestion.evidence:
-            source = by_id.get(evidence.segment_id, "")
-            if not evidence.quote.strip() or evidence.quote not in source:
-                raise ValueError("候補の根拠を確定字幕で確認できません。再生成してください。")
-            evidence_texts.append(source)
-        numbers = re.findall(r"\d+(?:[.,]\d+)*", unicodedata.normalize("NFKC", " ".join(evidence_texts)))
-        copy_numbers = re.findall(
-            r"\d+(?:[.,]\d+)*", unicodedata.normalize("NFKC", f"{suggestion.heading} {suggestion.upper} {suggestion.lower}")
-        )
-        if any(number not in numbers for number in copy_numbers):
-            raise ValueError("字幕の根拠にない数値を含む候補です。再生成してください。")
+        validate_suggestion_evidence(suggestion, segments)
+
+
+def validate_suggestion_evidence(suggestion: ThumbnailCopySuggestion, segments: list[dict]) -> None:
+    if not suggestion.upper.strip():
+        raise ValueError(f"{suggestion.id} の upper が空欄です。")
+    by_id = {item["segmentId"]: item["text"] for item in segments}
+    evidence_texts = []
+    for evidence in suggestion.evidence:
+        source = by_id.get(evidence.segment_id, "")
+        if not evidence.quote.strip() or evidence.quote not in source:
+            raise ValueError(
+                f"{suggestion.id} の根拠引用 {evidence.quote!r} を確定字幕 {evidence.segment_id!r} で確認できません。"
+            )
+        evidence_texts.append(source)
+    pattern = r"\d+(?:[.,]\d+)*"
+    numbers = re.findall(pattern, unicodedata.normalize("NFKC", " ".join(evidence_texts)))
+    for field in ("heading", "upper", "lower"):
+        wording = getattr(suggestion, field)
+        for number in re.findall(pattern, unicodedata.normalize("NFKC", wording)):
+            if number not in numbers:
+                raise ValueError(f"{suggestion.id} の {field} {wording!r} の数値 {number!r} は根拠字幕にありません。")

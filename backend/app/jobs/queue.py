@@ -1,3 +1,4 @@
+import math
 from collections.abc import Callable
 from typing import Protocol
 
@@ -406,8 +407,22 @@ def get_enqueue_thumbnail_regeneration() -> ThumbnailRegenerationEnqueue:
     return enqueue_export_thumbnail_regeneration
 
 
+def thumbnail_copy_generation_timeout() -> int:
+    """Every bounded thumbnail-copy attempt may wait for one Codex response."""
+    from app.scoring.codex_title_hook_suggestions import DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS
+    from app.scoring.thumbnail_copy import THUMBNAIL_COPY_MAX_ATTEMPTS
+    return max(360, math.ceil(THUMBNAIL_COPY_MAX_ATTEMPTS * DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS) + 60)
+
+
+def thumbnail_copy_retry_allowance() -> int:
+    """Extra wait for thumbnail-copy attempts beyond the original two in confirmed-clip decisions."""
+    from app.scoring.codex_title_hook_suggestions import DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS
+    from app.scoring.thumbnail_copy import THUMBNAIL_COPY_MAX_ATTEMPTS
+    return math.ceil(max(0, THUMBNAIL_COPY_MAX_ATTEMPTS - 2) * DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS)
+
+
 def enqueue_thumbnail_copy(export_id: str, request_id: str) -> None:
-    get_queue().enqueue(run_thumbnail_copy_generation, export_id, request_id, job_timeout=360, job_id=f"thumbnail-copy-{request_id}")
+    get_queue().enqueue(run_thumbnail_copy_generation, export_id, request_id, job_timeout=thumbnail_copy_generation_timeout(), job_id=f"thumbnail-copy-{request_id}")
 
 
 def get_enqueue_thumbnail_copy() -> Callable[[str, str], None]:
@@ -442,7 +457,7 @@ def enqueue_confirmed_clip_decisions(job_id: str, clip_id: str, revision: str, *
         return
     try:
         queue.enqueue(run_confirmed_clip_decisions, job_id, clip_id, revision,
-                      job_timeout=job_media_timeout(job_id, clip_id=clip_id) + 1800, job_id=rq_id, unique=True,
+                      job_timeout=job_media_timeout(job_id, clip_id=clip_id) + 1800 + thumbnail_copy_retry_allowance(), job_id=rq_id, unique=True,
                       **({"framing_only": True} if framing_only else {}))
     except DuplicateJobError:
         return
