@@ -47,10 +47,12 @@ async function main() {
   const confirmation = createConfirmation(context);
   const calls: { path: string; method: string; body: Record<string, unknown> | null }[] = [];
   let failRequest = false;
+  let applyResponse = review;
+  let refreshResponse = review;
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     calls.push({ path: new URL(String(input)).pathname, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
-    return new Response(JSON.stringify(failRequest ? { detail: "フック区間が不正です" } : review), {
+    return new Response(JSON.stringify(failRequest ? { detail: "フック区間が不正です" } : init?.method === "POST" ? applyResponse : refreshResponse), {
       status: failRequest ? 422 : 200, headers: { "Content-Type": "application/json" }
     });
   };
@@ -119,6 +121,24 @@ async function main() {
     await confirmation.confirmSelectedClip();
     assert.match(error.value ?? "", /フック区間が不正/);
     assert.equal(context.reviewMutationCountRef.current, 0, "failed saves release the mutation guard");
+
+    failRequest = false;
+    context.review = { ...review, subtitleOnlyAuto: true, state: "awaiting_review" };
+    const confirmed = { ...clip, confirmed: true, previewState: "ready",
+      livePreviewVideoUrl: "/preview.mp4", automaticDecisionState: "idle" } as const;
+    applyResponse = { ...context.review, confirmedClipCount: 1, clips: [confirmed] };
+    refreshResponse = { ...applyResponse, clips: [{ ...confirmed, automaticDecisionState: "queued" }] };
+    const beforeRefresh = calls.length;
+    await confirmation.confirmSelectedClip();
+    assert.deepEqual(calls.slice(beforeRefresh).map(call => call.method), ["POST", "GET"],
+      "a newly confirmed idle clip gets one follow-up read");
+    assert.equal(savedReview.value?.clips[0].automaticDecisionState, "queued");
+
+    applyResponse = refreshResponse;
+    const beforeQueued = calls.length;
+    await confirmation.confirmSelectedClip();
+    assert.deepEqual(calls.slice(beforeQueued).map(call => call.method), ["POST"],
+      "a queued apply response can start polling without a follow-up read");
   } finally {
     globalThis.fetch = previousFetch;
   }

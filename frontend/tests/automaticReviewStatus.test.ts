@@ -5,6 +5,8 @@ import { AutomaticReviewStatus } from "../components/subtitleReview/AutomaticRev
 import { SubtitleReviewScreen } from "../components/subtitleReview/SubtitleReviewScreen";
 import { ReviewRenderControls } from "../components/subtitleReview/ReviewActions";
 import { automaticReviewStopReasons, loadReviewWithRenderStatus, reviewNeedsPolling } from "../lib/subtitleReview/automaticStatus";
+import { startReviewPoll } from "../lib/subtitleReview/hooks/useReviewDocumentEffects";
+import { loadStoredSuggestion } from "../lib/subtitleReview/hooks/useTitleHookSuggestionEffects";
 import type { SubtitleReviewClip, SubtitleReviewDocument } from "../lib/types";
 import type { SubtitleReviewContext, SubtitleReviewViewContext } from "../lib/subtitleReview/hooks/context";
 
@@ -15,6 +17,33 @@ const short = { ...normal, id: "cand_short_002", type: "short", start: 300, end:
   segmentIds: [], automaticDecisionState: "generating", previewState: "queued" } as SubtitleReviewClip;
 const review = { jobId: "job-test", subtitleOnlyAuto: true, state: "awaiting_review", totalClipCount: 2,
   confirmedClipCount: 2, clips: [normal, short], segments: [{ id: "seg_001", start: 110, end: 115 }] } as SubtitleReviewDocument;
+const settled = {
+  ...review,
+  clips: (["ready", "failed", "idle"] as const).map((automaticDecisionState, index) => ({
+    ...normal,
+    id: `settled-${index}`,
+    automaticDecisionState,
+    livePreviewVideoUrl: "/preview.mp4"
+  })),
+  confirmedClipCount: 3,
+  totalClipCount: 3
+};
+assert.equal(reviewNeedsPolling(settled), false, "confirmed clips with settled work do not poll");
+assert.equal(reviewNeedsPolling({ ...settled, pendingSubtitleClipIds: [normal.id] }), true);
+for (const automaticDecisionState of ["queued", "generating"] as const) {
+  assert.equal(reviewNeedsPolling({ ...settled, clips: [{ ...settled.clips[0], automaticDecisionState }] }), true);
+}
+for (const previewState of ["queued", "rendering"] as const) {
+  assert.equal(reviewNeedsPolling({ ...settled, clips: [{ ...settled.clips[0], previewState }] }), true);
+}
+for (const state of ["render_queued", "rendering"] as const) {
+  assert.equal(reviewNeedsPolling({ ...settled, state }), true, "document rendering alone keeps polling");
+}
+assert.equal(reviewNeedsPolling({ ...settled, clips: [{ ...settled.clips[0], livePreviewVideoUrl: null }] }), true);
+assert.equal(reviewNeedsPolling({
+  ...settled,
+  clips: [{ ...settled.clips[0], livePreviewVideoUrl: null, previewState: "failed" }]
+}), false, "failed previews without playback URLs do not poll");
 const model = (value: SubtitleReviewDocument) => ({ review: value, jobId: value.jobId, selectedClip: normal }) as SubtitleReviewContext;
 const render = (value: SubtitleReviewDocument, error?: string) => renderToStaticMarkup(React.createElement(AutomaticReviewStatus, {
   review: value, error, selectedClip: normal
@@ -97,4 +126,76 @@ async function verifyPolling() {
     assert.deepEqual(requests, ["/api/jobs/job-test/subtitle-review"], "no extra polling request in manual flow");
   } finally { globalThis.fetch = originalFetch; }
 }
-void verifyPolling().then(() => console.log("Automatic review: compact pending/completed states, named stop reasons and completion polling passed"));
+async function verifySingleFlight() {
+  const timers = new Map<number, () => void>();
+  let nextTimerId = 0;
+  const originalWindow = globalThis.window;
+  Object.assign(globalThis, {
+    window: {
+      setInterval(tick: () => void, delay: number) {
+        assert.equal(delay, 1500);
+        timers.set(++nextTimerId, tick);
+        return nextTimerId;
+      },
+      clearInterval(id: number) { timers.delete(id); }
+    }
+  });
+  const tick = () => { for (const callback of timers.values()) callback(); };
+  let release!: () => void;
+  let requests = 0;
+  const inFlight = { current: false };
+  const poll = () => {
+    requests += 1;
+    return new Promise<void>(resolve => { release = resolve; });
+  };
+  try {
+    const stopFirst = startReviewPoll(inFlight, poll);
+    tick();
+    tick();
+    assert.equal(requests, 1, "slow requests do not overlap across timer ticks");
+    stopFirst();
+    const stopNext = startReviewPoll(inFlight, poll, true);
+    tick();
+    assert.equal(requests, 1, "switching polling effects still waits for the request in flight");
+    release();
+    await Promise.resolve();
+    tick();
+    assert.equal(requests, 2, "polling resumes after the previous request settles");
+    release();
+    stopNext();
+    tick();
+    assert.equal(requests, 2, "cleanup removes the interval");
+  } finally {
+    Object.assign(globalThis, { window: originalWindow });
+  }
+}
+
+async function verifyMissingSuggestion() {
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  let release!: (response: Response) => void;
+  globalThis.fetch = () => {
+    requests += 1;
+    return new Promise<Response>(resolve => { release = resolve; });
+  };
+  try {
+    const lookups = new Map<string, ReturnType<typeof loadStoredSuggestion>>();
+    const request = loadStoredSuggestion(lookups, review.jobId, normal.id);
+    assert.equal(loadStoredSuggestion(lookups, review.jobId, normal.id), request);
+    assert.equal(requests, 1, "rerenders reuse the in-flight suggestion lookup");
+    release(new Response(null, { status: 404 }));
+    assert.equal(await request, null);
+    assert.equal(await loadStoredSuggestion(lookups, review.jobId, normal.id), null);
+    assert.equal(requests, 1, "a missing suggestion is not looked up again");
+    const other = loadStoredSuggestion(lookups, review.jobId, short.id);
+    assert.equal(requests, 2, "another clip still checks for stored suggestions");
+    release(new Response(null, { status: 404 }));
+    assert.equal(await other, null);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+void verifyPolling().then(verifySingleFlight).then(verifyMissingSuggestion).then(() =>
+  console.log("Automatic review: status, single-flight polling and missing-suggestion checks passed")
+);
