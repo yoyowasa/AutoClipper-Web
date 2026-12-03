@@ -2,7 +2,7 @@
 
 import { resolvedClipTextStyle } from "../../clipTextStyle";
 
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { clipSegmentDrafts, clipDirtySegmentIds } from "../sharedSegments";
 import { subtitlePreviewEvents } from "../../subtitlePreview";
 import { subtitleInsertionConflict } from "../../subtitlePauseInsert";
@@ -97,7 +97,8 @@ export function useSubtitleReviewDocument() {
 
   useRetainedLivePreviews({ review, setRetainedLivePreviews });
 
-  useHookSceneUpdatePoll({ isUpdatingHookScene, jobId, reviewMutationCountRef, reviewRequestGenerationRef, setReview, setDrafts, setClipContentDrafts, setPreviewLoadFailedClipIds, selectedClipId, setClipTime, setIsPlayerReady, setIsBuffering, setIsUpdatingHookScene, setError });
+  const reviewPollInFlightRef = useRef(false);
+  useHookSceneUpdatePoll({ reviewPollInFlightRef, isUpdatingHookScene, jobId, reviewMutationCountRef, reviewRequestGenerationRef, setReview, setDrafts, setClipContentDrafts, setPreviewLoadFailedClipIds, selectedClipId, setClipTime, setIsPlayerReady, setIsBuffering, setIsUpdatingHookScene, setError });
 
   const selectedClip = useMemo(
     () => review?.clips.find((clip) => clip.id === selectedClipId) ?? null,
@@ -116,7 +117,7 @@ export function useSubtitleReviewDocument() {
   const visibleClips = activeClipType === "normal" ? normalClips : shortClips;
   const hasPendingPreviews = reviewNeedsPolling(review);
 
-  usePendingPreviewPoll({ jobId, hasPendingPreviews, isUpdatingHookScene, reviewMutationCountRef, reviewRequestGenerationRef, setReview });
+  usePendingPreviewPoll({ reviewPollInFlightRef, jobId, hasPendingPreviews, isUpdatingHookScene, reviewMutationCountRef, reviewRequestGenerationRef, setReview });
 
   const hasBlockingReviewMutation =
     isSavingBulkCorrection ||
@@ -179,7 +180,7 @@ export function useSubtitleReviewDocument() {
 
   useAutomaticTitleSuggestions({ jobId, review, drafts: rawDrafts, autoSuggestionAttemptedClipIdsRef, setAutoGeneratingSuggestionClipIds, suggestionRequestGenerationRef, setTitleHookSuggestionRecords });
 
-  useSuggestionHydration({ jobId, selectedSuggestionClipId, selectedSuggestionRecord, selectedSuggestionInputSnapshot, suggestionRequestGenerationRef, selectedSuggestionSegments, setSuggestionHydrationRetryVersion, setTitleHookSuggestionRecords, suggestionHydrationRetryVersion });
+  useSuggestionHydration({ jobId, review, selectedSuggestionClipId, selectedSuggestionRecord, selectedSuggestionInputSnapshot, suggestionRequestGenerationRef, selectedSuggestionSegments, setSuggestionHydrationRetryVersion, setTitleHookSuggestionRecords, suggestionHydrationRetryVersion });
 
   useSuggestionStatusPoll({ jobId, selectedSuggestionClipId, selectedSuggestionInputHash, selectedSuggestionState, selectedSuggestionRequestGeneration, setTitleHookSuggestionRecords });
   const selectedClipContentDraft = selectedClip

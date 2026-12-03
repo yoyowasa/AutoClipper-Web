@@ -10,6 +10,7 @@ import { validateClipDuration, validateHookSceneDuration } from "../../durationR
 import { segmentDraftKey, sharedSubtitleNotice } from "../sharedSegments";
 import { contentDraftForClip } from "../drafts";
 import { canEditManualFraming } from "../manualFraming";
+import { loadReviewWithRenderStatus, reviewNeedsPolling } from "../automaticStatus";
 import { automaticApplyPayload } from "../automaticConfirmation";
 import type { SubtitleReviewContext } from "./context";
 
@@ -119,8 +120,15 @@ export function useReviewConfirmation(context: SubtitleReviewContext) {
           ? { framing: selectedShortFramingDraft } : {}),
         segments: segmentUpdates
       };
-      const updated = await applySubtitleReviewClip(jobId, selectedClip.id,
+      let updated = await applySubtitleReviewClip(jobId, selectedClip.id,
         review?.subtitleOnlyAuto ? automaticApplyPayload(selectedClip, payload) : payload);
+      const confirmedClip = updated.clips.find((clip) => clip.id === selectedClip.id);
+      if (isCurrentReviewMutation(mutationGeneration) && updated.subtitleOnlyAuto &&
+        updated.state === "awaiting_review" && !selectedClip.confirmed && confirmedClip?.confirmed &&
+        (confirmedClip.automaticDecisionState ?? "idle") === "idle" && !reviewNeedsPolling(updated)) {
+        // Pick up a queue state that was not yet visible in the apply response.
+        updated = await loadReviewWithRenderStatus(jobId).catch(() => updated);
+      }
       if (isCurrentReviewMutation(mutationGeneration)) {
         locallyUpdatedReviewRef.current = updated;
         writeReviewDraft(jobId, selectedClip.id, null);

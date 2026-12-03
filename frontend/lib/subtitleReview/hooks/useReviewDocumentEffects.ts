@@ -7,6 +7,25 @@ import { contentDraftForClip } from "../drafts";
 import { loadReviewWithRenderStatus } from "../automaticStatus";
 import type { SubtitleReviewContext } from "./context";
 
+export function startReviewPoll(
+  inFlight: { current: boolean },
+  poll: () => Promise<void>,
+  immediate = false
+) {
+  const tick = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try {
+      await poll();
+    } finally {
+      inFlight.current = false;
+    }
+  };
+  const intervalId = window.setInterval(() => { void tick(); }, 1500);
+  if (immediate) void tick();
+  return () => window.clearInterval(intervalId);
+}
+
 export function useReviewDocumentLoad(context: Pick<SubtitleReviewContext,
     "jobId"
     | "reviewRequestGenerationRef"
@@ -149,9 +168,10 @@ export function useHookSceneUpdatePoll(context: Pick<SubtitleReviewContext,
     | "setIsPlayerReady"
     | "setIsBuffering"
     | "setIsUpdatingHookScene"
-    | "setError">) {
+    | "setError"> & { reviewPollInFlightRef: { current: boolean } }) {
   const {
     isUpdatingHookScene,
+    reviewPollInFlightRef,
     jobId,
     reviewMutationCountRef,
     reviewRequestGenerationRef,
@@ -171,8 +191,8 @@ export function useHookSceneUpdatePoll(context: Pick<SubtitleReviewContext,
       return;
     }
     let active = true;
-    const intervalId = window.setInterval(() => {
-      void getJobStatus(jobId)
+    const stopPolling = startReviewPoll(reviewPollInFlightRef, () =>
+      getJobStatus(jobId)
         .then(async (status) => {
           if (!active) {
             return;
@@ -181,7 +201,6 @@ export function useHookSceneUpdatePoll(context: Pick<SubtitleReviewContext,
             if (reviewMutationCountRef.current > 0) {
               return;
             }
-            window.clearInterval(intervalId);
             reviewRequestGenerationRef.current += 1;
             const requestGeneration = reviewRequestGenerationRef.current;
             const document = await getSubtitleReview(jobId);
@@ -192,6 +211,7 @@ export function useHookSceneUpdatePoll(context: Pick<SubtitleReviewContext,
             ) {
               return;
             }
+            stopPolling();
             setReview(document);
             setDrafts(
               Object.fromEntries(
@@ -219,7 +239,7 @@ export function useHookSceneUpdatePoll(context: Pick<SubtitleReviewContext,
               setError(status.error.message);
             }
           } else if (status.status === "failed") {
-            window.clearInterval(intervalId);
+            stopPolling();
             setIsUpdatingHookScene(false);
             setError(
               status.error?.message ?? "冒頭フック映像の更新に失敗しました"
@@ -230,37 +250,37 @@ export function useHookSceneUpdatePoll(context: Pick<SubtitleReviewContext,
           if (!active) {
             return;
           }
-          window.clearInterval(intervalId);
+          stopPolling();
           setIsUpdatingHookScene(false);
           setError(
             caught instanceof Error
               ? caught.message
               : "冒頭フック映像の状態を取得できませんでした"
           );
-        });
-    }, 1500);
+        })
+    );
     return () => {
       active = false;
-      window.clearInterval(intervalId);
+      stopPolling();
     };
     // Preserve original dependencies: these setters/refs are stable useSubtitleReviewState outputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isUpdatingHookScene, jobId, selectedClipId]);
 }
 
-export function usePendingPreviewPoll(context: Pick<SubtitleReviewContext, "jobId" | "hasPendingPreviews" | "isUpdatingHookScene" | "reviewMutationCountRef" | "reviewRequestGenerationRef" | "setReview">) {
-  const { jobId, hasPendingPreviews, isUpdatingHookScene, reviewMutationCountRef, reviewRequestGenerationRef, setReview } = context;
+export function usePendingPreviewPoll(context: Pick<SubtitleReviewContext, "jobId" | "hasPendingPreviews" | "isUpdatingHookScene" | "reviewMutationCountRef" | "reviewRequestGenerationRef" | "setReview"> & { reviewPollInFlightRef: { current: boolean } }) {
+  const { jobId, hasPendingPreviews, isUpdatingHookScene, reviewMutationCountRef, reviewRequestGenerationRef, setReview, reviewPollInFlightRef } = context;
   useEffect(() => {
     if (!jobId || !hasPendingPreviews || isUpdatingHookScene) {
       return;
     }
     let active = true;
-    const refreshReview = () => {
+    const stopPolling = startReviewPoll(reviewPollInFlightRef, async () => {
       if (reviewMutationCountRef.current > 0) {
         return;
       }
       const requestGeneration = reviewRequestGenerationRef.current;
-      void loadReviewWithRenderStatus(jobId)
+      await loadReviewWithRenderStatus(jobId)
         .then((document) => {
           if (
             active &&
@@ -273,11 +293,10 @@ export function usePendingPreviewPoll(context: Pick<SubtitleReviewContext, "jobI
         .catch(() => {
           // The existing review remains usable while a transient poll fails.
         });
-    };
-    const intervalId = window.setInterval(refreshReview, 1500);
+    });
     return () => {
       active = false;
-      window.clearInterval(intervalId);
+      stopPolling();
     };
     // Preserve original dependencies: these setters/refs are stable useSubtitleReviewState outputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps

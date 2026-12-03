@@ -48,7 +48,7 @@ export function reviewNeedsPolling(review: SubtitleReviewDocument | null): boole
   if (review?.pendingSubtitleClipIds?.length) return true;
   if (!review || (review.subtitleOnlyAuto && review.state === "completed")) return false;
   return Boolean(
-    (review.subtitleOnlyAuto && (review.state !== "awaiting_review" || review.confirmedClipCount > 0)) ||
+    review.state === "render_queued" || review.state === "rendering" ||
     review.clips.some(clip => clip.automaticDecisionState === "queued" || clip.automaticDecisionState === "generating" ||
       clip.previewState === "queued" || clip.previewState === "rendering" ||
       (review.state === "awaiting_review" && !clip.livePreviewVideoUrl && clip.previewState !== "failed"))
