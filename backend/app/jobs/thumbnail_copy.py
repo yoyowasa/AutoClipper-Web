@@ -14,14 +14,14 @@ from app.jobs.subtitle_review_preview import subtitle_review_document_lock
 from app.jobs.thumbnails import read_export_metadata
 from app.models import ExportItem, Job
 from app.scoring.thumbnail_copy import (
-    THUMBNAIL_COPY_PROMPT_VERSION,
     THUMBNAIL_COPY_MAX_ATTEMPTS,
+    THUMBNAIL_COPY_PROMPT_VERSION,
     CodexThumbnailCopyGenerator,
     ThumbnailCopyResult,
     ThumbnailCopySubjectError,
     ThumbnailCopySuggestion,
-    validate_copy_evidence,
     validate_copy_subject,
+    validate_suggestion_evidence,
 )
 from app.storage.paths import get_storage_paths
 
@@ -155,6 +155,7 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
             return
         path = copy_state_path(storage, export)
         job_dir = storage.job_outputs(export.job_id)
+        attempts = []
         try:
             with subtitle_review_document_lock(job_dir):
                 state = read_copy_state(path)
@@ -171,7 +172,7 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
                 clip_id=f"thumb_{export.id}",
                 model=os.environ.get("CODEX_TITLE_HOOK_MODEL", "codex-default"),
             )
-            result = generate_validated_copy(active, request["payload"])
+            result = generate_validated_copy(active, request["payload"], attempts=attempts)
             with subtitle_review_document_lock(job_dir):
                 latest = read_copy_state(path)
                 if latest.get("requestId") != request_id:
@@ -179,7 +180,7 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
                 db.expire_all()
                 if build_copy_input(db, storage, export)["inputHash"] != request["inputHash"]:
                     raise ValueError("確定動画が更新されました。文言を再生成してください。")
-                write_copy_state(path, {**latest, **result.model_dump(by_alias=True), "state": "ready", "error": None,
+                write_copy_state(path, {**latest, **result, "attempts": attempts, "state": "ready", "error": None,
                                         "promptVersion": THUMBNAIL_COPY_PROMPT_VERSION})
         except Exception as exc:
             with subtitle_review_document_lock(job_dir):
@@ -190,32 +191,83 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
                     str(exc) if type(exc) is ValueError or isinstance(exc, ThumbnailCopySubjectError)
                     else "サムネ文言を生成できませんでした。Codexの接続を確認して再生成してください。"
                 )
-                write_copy_state(path, {**latest, "state": "failed", "error": error, "suggestions": []})
+                write_copy_state(path, {**latest, "state": "failed", "error": error, "suggestions": [], "attempts": attempts})
 
 
-def generate_validated_copy(active, original_payload: dict) -> ThumbnailCopyResult:
+def generate_validated_copy(active, original_payload: dict, *, attempts: list[dict]) -> dict:
     payload = original_payload
-    for attempt in range(THUMBNAIL_COPY_MAX_ATTEMPTS):
+    segments = original_payload["segments"]
+    title = original_payload["publicationTitle"] or ""
+    accepted: dict[str, dict[tuple[str, str, str], tuple[ThumbnailCopySuggestion, bool]]] = {}
+    require_subject = False
+
+    for attempt in range(1, THUMBNAIL_COPY_MAX_ATTEMPTS + 1):
         result = ThumbnailCopyResult.model_validate(active.generate(payload, []).model_dump(by_alias=True))
-        try:
-            if attempt and not result.subject_name:
-                raise ThumbnailCopySubjectError("作り直した候補にも、話の中心の人物名がありません。")
-            validate_copy_subject(result, payload["segments"], payload["publicationTitle"] or "")
-        except ThumbnailCopySubjectError as exc:
-            if attempt:
-                raise ThumbnailCopySubjectError(f"サムネ文言を1回作り直しましたが、{exc}") from exc
-            payload = {
-                **original_payload,
-                "correction": {
-                    "reason": str(exc),
-                    "previousResponse": result.model_dump(by_alias=True),
-                    "instruction": (
-                        "字幕・公開タイトルに実在する中心人物名をsubjectNameと全3案のupperかlowerに入れてください。"
-                        "headingだけでは不可。"
-                    ),
-                },
-            }
-            continue
-        validate_copy_evidence(result, payload["segments"])
-        break
-    return result
+        rejected = []
+        subject_failed = False
+        ids = [item.id for item in result.suggestions]
+        for item in result.suggestions:
+            reasons = []
+            try:
+                if require_subject and not result.subject_name:
+                    raise ThumbnailCopySubjectError(f"{item.id} に必要な人物名が未指定です。")
+                validate_copy_subject(result.model_copy(update={"suggestions": [item]}), segments, title)
+            except ThumbnailCopySubjectError as exc:
+                subject_failed = True
+                reasons.append(str(exc))
+            if ids.count(item.id) > 1:
+                reasons.append(f"{item.id} の候補IDが重複しています。")
+            try:
+                validate_suggestion_evidence(item, segments)
+            except ValueError as exc:
+                reasons.append(str(exc))
+            wording = {field: getattr(item, field) for field in ("heading", "upper", "lower")}
+            if reasons:
+                rejected.append({"id": item.id, **wording, "reasons": reasons})
+                continue
+            candidates = accepted.setdefault(result.subject_name, {})
+            key = tuple(wording.values())
+            recommended = item.id == result.recommended_id
+            if key not in candidates or recommended:
+                candidates[key] = (item, recommended)
+
+        attempts.append({"attempt": attempt, "rejections": rejected})
+        if not rejected:
+            return result.model_dump(by_alias=True)
+
+        require_subject |= subject_failed
+        instructions = [
+            "指摘された不合格を直し、IDが重複しない3案を返してください。",
+            "数字は根拠に挙げた字幕に数字として出てくるものだけ使い、"
+            "「もう一回」を「２回」のように数字へ言い換えないでください。",
+        ]
+        if require_subject:
+            instructions.append(
+                "字幕・公開タイトルに実在する中心人物名をsubjectNameと全3案のupperかlowerに入れてください。"
+                "headingだけでは不可。"
+            )
+        payload = {
+            **original_payload,
+            "correction": {
+                "reason": " ".join(reason for item in rejected for reason in item["reasons"]),
+                "previousResponse": result.model_dump(by_alias=True),
+                "instruction": " ".join(instructions),
+            },
+        }
+
+    if not accepted:
+        raise ValueError(f"サムネ文言を{len(attempts) - 1}回作り直しましたが、{payload['correction']['reason']}")
+
+    # Keep the shared subject consistent across attempts and cap the published list at three.
+    subject_name = max(accepted, key=lambda name: len(accepted[name]))
+    candidates = list(accepted[subject_name].values())
+    recommended_index = next((i for i, (_, recommended) in enumerate(candidates) if recommended), 0)
+    chosen = list(range(min(3, len(candidates))))
+    if recommended_index >= 3:
+        chosen[-1] = recommended_index
+    suggestions = [
+        {**candidates[index][0].model_dump(by_alias=True), "id": f"copy_{slot}"}
+        for slot, index in enumerate(chosen, start=1)
+    ]
+    return {"subjectName": subject_name, "suggestions": suggestions,
+            "recommendedId": suggestions[chosen.index(recommended_index)]["id"]}
