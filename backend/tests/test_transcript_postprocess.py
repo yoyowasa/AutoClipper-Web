@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from app.audio.transcribe_faster_whisper import TranscriptSegment
+from app.audio.transcribe_faster_whisper import TranscriptSegment, TranscriptWord
 from app.audio.transcript_postprocess import (
     postprocess_transcript_segments,
     postprocess_transcript_text,
@@ -28,6 +28,33 @@ def test_postprocess_text_applies_default_dictionary() -> None:
 
     assert text == "ＯｐｅｎＡＩとＣｈａｔＧＰＴを使います"
     assert summary["replacement_counts"] == {"オープンエーアイ": 1, "チャットGPT": 1}
+
+
+def test_postprocess_removes_spaces_between_japanese_characters_only() -> None:
+    original = TranscriptSegment(
+        start=0.0,
+        end=1.0,
+        text="なんかなんか なんか 見 慣れ たシルエット が ちょいちょい 目 に 入る なぁ と 思い まし て"
+        "、　コー ヒー。\nNew York 日本語 123 円",
+        words=[TranscriptWord(start=0.1, end=0.3, word=" なんか")],
+    )
+    settings = {"normalize_unicode": False, "normalize_fullwidth": False}
+
+    result = postprocess_transcript_segments([original], settings)
+
+    assert result.segments[0].text == (
+        "なんかなんかなんか見慣れたシルエットがちょいちょい目に入るなぁと思いまして"
+        "、コーヒー。\nNew York 日本語 123 円"
+    )
+    assert result.segments[0].words == original.words
+
+
+def test_postprocess_leaves_japanese_spaces_when_whitespace_normalization_is_disabled() -> None:
+    original = "見 慣れた 景色"
+
+    text, _ = postprocess_transcript_text(original, {"normalize_whitespace": False})
+
+    assert text == original
 
 
 def test_postprocess_text_corrects_known_multilingual_asr_error() -> None:
@@ -100,7 +127,7 @@ def test_fullwidth_is_the_job_default_and_preserves_line_breaks_and_kana() -> No
     assert settings["transcriptNormalizeFullwidth"] is True
     original = "ABC xyz 123!?\nｶﾞｯﾂﾎﾟｰｽﾞ｡ 日本語、絵文字😀"
     text, _ = postprocess_transcript_text(original, settings)
-    assert text == "ＡＢＣ ｘｙｚ １２３！？\nガッツポーズ。 日本語、絵文字😀"
+    assert text == "ＡＢＣ ｘｙｚ １２３！？\nガッツポーズ。日本語、絵文字😀"
     assert fullwidth_transcript_text(text) == text
     assert fullwidth_transcript_text("v2.5 (50%) + A/B #1") == "ｖ２．５ （５０％） ＋ Ａ／Ｂ ＃１"
     assert postprocess_transcript_text("AI 123!", {"transcriptNormalizeFullwidth": False})[0] == "AI 123!"
