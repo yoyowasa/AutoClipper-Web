@@ -57,7 +57,8 @@ export function SubtitleBulkCorrection({ selection, onSelection, segments, clips
     finally { setBusy(false); }
   }
 
-  if (!selection && !visibleNotice && !canUndo && !error) return null;
+  // Undo sits beside the apply notice only, so it is gone before the next selection's prompt can sit above it.
+  if (!selection && !visibleNotice && !error) return null;
 
   return <section aria-label="同じ語句の一括修正" className="border-b border-neutral-300 bg-sky-50 px-3 py-1 text-xs">
     {selection && (expanded
@@ -69,8 +70,8 @@ export function SubtitleBulkCorrection({ selection, onSelection, segments, clips
           <button type="button" aria-label="一括修正の選択を解除" disabled={busy} className="min-h-7 shrink-0 px-2"
             onClick={() => onSelection(null)}>×</button>
         </div>)}
-    {(visibleNotice || canUndo) && <div className="flex items-center gap-2">
-      {visibleNotice && <p role="status" title={visibleNotice} className="min-w-0 truncate text-emerald-800">{visibleNotice}</p>}
+    {visibleNotice && <div className="flex items-center gap-2">
+      <p role="status" title={visibleNotice} className="min-w-0 truncate text-emerald-800">{visibleNotice}</p>
       {undo.length > 0 && <button type="button" className="min-h-6 shrink-0 border border-neutral-300 px-1 disabled:opacity-40"
         disabled={disabled || busy || !canUndo} onClick={() => void save(true)}>直前の一括修正を取り消す</button>}
     </div>}
