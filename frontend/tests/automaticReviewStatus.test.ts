@@ -30,6 +30,13 @@ const settled = {
 };
 assert.equal(reviewNeedsPolling(settled), false, "confirmed clips with settled work do not poll");
 assert.equal(reviewNeedsPolling({ ...settled, pendingSubtitleClipIds: [normal.id] }), true);
+const awaitingRender = { ...settled, clips: settled.clips.map(clip => ({ ...clip, automaticDecisionState: "ready" as const })) };
+assert.equal(reviewNeedsPolling(awaitingRender), true, "all confirmed and settled without stop reasons waits for the render to start");
+assert.equal(reviewNeedsPolling({ ...awaitingRender, automaticStopReasons: ["書き出し前の検証で停止"] }), false,
+  "a stopped review does not keep polling");
+assert.equal(reviewNeedsPolling({ ...awaitingRender, state: "completed" }), false);
+assert.equal(reviewNeedsPolling({ ...awaitingRender, confirmedClipCount: 2 }), false,
+  "an unconfirmed clip during review does not poll by itself");
 for (const automaticDecisionState of ["queued", "generating"] as const) {
   assert.equal(reviewNeedsPolling({ ...settled, clips: [{ ...settled.clips[0], automaticDecisionState }] }), true);
 }

@@ -49,6 +49,8 @@ export function reviewNeedsPolling(review: SubtitleReviewDocument | null): boole
   if (!review || (review.subtitleOnlyAuto && review.state === "completed")) return false;
   return Boolean(
     review.state === "render_queued" || review.state === "rendering" ||
+    // While the page shows "書き出し準備中", keep polling until the render is registered and completed.
+    (automaticReviewIsConfirmed(review) && automaticReviewStopReasons(review).length === 0) ||
     review.clips.some(clip => clip.automaticDecisionState === "queued" || clip.automaticDecisionState === "generating" ||
       clip.previewState === "queued" || clip.previewState === "rendering" ||
       (review.state === "awaiting_review" && !clip.livePreviewVideoUrl && clip.previewState !== "failed"))

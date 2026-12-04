@@ -1049,6 +1049,14 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - `backend/tests/test_transcribe_faster_whisper.py`、`backend/tests/test_transcript_gap_repair.py`、`backend/tests/test_transcript_postprocess.py` で、モデルへの引数と空白・単語時刻の扱いを検証した。Ruff 0.16.10 の `ruff check . ../launcher ../scripts` と関連5ファイルの pytest 118件が成功。全件は `PYTHONPATH=..` で `python -m pytest -q -rs --tb=short` を実行し、2,633件成功、1件失敗、34件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は task-264 の記録と同様に `child.pid` が生成されず失敗した。34件は FFmpeg／ffprobe を利用できずスキップした。
 - 未確認は、別の動画での語尾「ー」の割合と単語間空白の出方。既存ジョブの字幕は変わらない（新しく文字起こしするジョブのみ）。稼働環境での確認は未実施。
 
+## 2026-12-04 task-266 書き出し準備中の表示が完成後も変わらない問題
+
+- 事象: job_11367d13 で 14:20 に書き出しが完成（review `state=completed`）したのに、字幕確認画面が「書き出し準備中（完成したら表示します）」のまま変わらなかった。
+- 原因: task-263 の `reviewNeedsPolling` は、全clip確定・自動決定とプレビュー完了・`awaiting_review` の状態を「待つものなし」と判定する。最後のプレビュー完了から書き出し登録（`render_queued`）までの短い間に取得すると、取り直しが止まる。
+- 変更: `frontend/lib/subtitleReview/automaticStatus.ts` で、「書き出し準備中」を表示する条件（`automaticReviewIsConfirmed` かつ停止理由なし）の間は取り直しを続ける。停止理由がある時・完成後・未確定clipがある確認中は従来どおり取り直さない。`frontend/tests/automaticReviewStatus.test.ts` に4件の判定を追加。
+- 検証: repoルートから `npm --workspace frontend run test`・`lint`・`typecheck`・`build` 成功（ローカル）。
+- 未確認: 稼働環境での表示の切り替わり。全確定後に書き出しが登録されず停止理由も出ない状態が続く場合、その間は1.5秒間隔の取り直しが続く。
+
 ## 2026-12-04 task-267 同期の取り残し中でも7日目・30日目の数字を先に取る
 
 - 選択方針の週次判定に必要な初期レポートを、同期の取り残しがある間も取得する。従来の再開経路はチェックポイントだけを処理し、`initial_window` が新たに終了した動画の取得要求を作っていなかった。
