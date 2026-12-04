@@ -1056,3 +1056,13 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 変更: `frontend/lib/subtitleReview/automaticStatus.ts` で、「書き出し準備中」を表示する条件（`automaticReviewIsConfirmed` かつ停止理由なし）の間は取り直しを続ける。停止理由がある時・完成後・未確定clipがある確認中は従来どおり取り直さない。`frontend/tests/automaticReviewStatus.test.ts` に4件の判定を追加。
 - 検証: repoルートから `npm --workspace frontend run test`・`lint`・`typecheck`・`build` 成功（ローカル）。
 - 未確認: 稼働環境での表示の切り替わり。全確定後に書き出しが登録されず停止理由も出ない状態が続く場合、その間は1.5秒間隔の取り直しが続く。
+
+## 2026-12-04 task-267 同期の取り残し中でも7日目・30日目の数字を先に取る
+
+- 選択方針の週次判定に必要な初期レポートを、同期の取り残しがある間も取得する。従来の再開経路はチェックポイントだけを処理し、`initial_window` が新たに終了した動画の取得要求を作っていなかった。
+- `backend/app/intelligence/collection.py` と `backend/app/intelligence/sync.py` で、期間末が取得可能な最新日以前の `first7`／`first30` を、再生数の有効な保存行とチェックポイントに照合する。未取得の要求を取り残しの動画日別・期間別などより先に処理し、上限で未処理の要求はチェックポイントに残す。取り残しがない通常同期は既存の要求順を維持する。
+- `backend/app/intelligence/choice_evaluation.py` で、期間終了後に再生数の行が無い場合（未取得・空の応答とも）は、`NO_ROWS` ではなく `REPORT_NOT_RETURNED` と表示する。期間と評価基準は既存どおり。
+- `backend/tests/test_intelligence_report_chunking.py` と `backend/tests/test_choice_evaluation.py` で、取得順、保存済みの除外、上限超過分の再開、通常同期の順序、欠損理由を検証。関連 pytest 61件成功。ロック指定の Ruff 0.16.10 で `ruff check . ../launcher ../scripts --no-cache` 成功。
+- backend 全件は `PYTHONPATH=..` で `python -m pytest -q -rs --tb=short` を実行し、2,634件成功、1件失敗、34件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は task-265 の記録と同じく `child.pid` が生成されず失敗。34件は FFmpeg／ffprobe が利用できずスキップ。
+- 未確認は、稼働の次回同期で該当動画の first7 が保存されるか、12/07 の週次分析での判定。
+- 制限: 空の応答で再生数が無いまま保存された `first7`／`first30` は取得済みに数えないため、取り残しがある同期のたびに再要求される（1回の同期あたり `INITIAL_LIMIT` の範囲内）。2026-12-04 時点の保存行で再生数が無いものは0件。

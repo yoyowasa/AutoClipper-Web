@@ -6,9 +6,10 @@ from rq.timeouts import JobTimeoutException
 
 from app.config import Settings, get_settings
 from app.db import SessionLocal
-from app.intelligence.collection import RETENTION_DEFINITION, RETENTION_FINAL, RETENTION_WINDOWS, collect_reports
+from app.intelligence.collection import INITIAL_WINDOWS, RETENTION_DEFINITION, RETENTION_FINAL, RETENTION_WINDOWS, collect_reports
 from app.intelligence.common import YouTubeError, now
 from app.intelligence.credentials import load_credentials
+from app.intelligence.dashboard_reports import native_window, valid_stat
 from app.intelligence.ingest import ingest_video, save_report
 from app.intelligence.models import Channel, ChannelConnection, SyncRun, VideoDailyStat, YouTubeVideo
 from app.intelligence.policy import statistical_expiry
@@ -80,6 +81,22 @@ def run_youtube_sync(run_id: str, *, session_factory: Callable[[], Session] = Se
                                      .order_by(SyncRun.queued_at.desc(), SyncRun.id.desc()).limit(1))
                 pending = next((entry["requests"] for entry in previous.missing_reports if entry.get("kind") == "pending_reports"),
                                []) if previous else []
+                saved_initial = set()
+                if pending:
+                    initial_rows = {}
+                    for row in db.scalars(select(VideoDailyStat).where(
+                        VideoDailyStat.channel_id == channel.id, VideoDailyStat.kind.in_(INITIAL_WINDOWS),
+                        VideoDailyStat.expires_at > stamp,
+                    )):
+                        if valid_stat(row, settings, stamp):
+                            key = (row.kind, row.video_id, row.period_start, row.period_end)
+                            initial_rows.setdefault(key, []).append(row)
+                    formats = {video.id: video.format for video in videos}
+                    for key, rows in initial_rows.items():
+                        kind, video_id, begin, finish = key
+                        report = native_window(rows, kind, begin, finish, expected_format=formats.get(video_id))
+                        if report.metrics["views"].value is not None:
+                            saved_initial.add(key)
                 states = {(row.kind, row.video_id, row.period_start, row.period_end): row
                              for row in db.scalars(select(VideoDailyStat).where(
                                  VideoDailyStat.channel_id == channel.id, VideoDailyStat.kind.in_(RETENTION_WINDOWS),
@@ -96,7 +113,7 @@ def run_youtube_sync(run_id: str, *, session_factory: Callable[[], Session] = Se
                     for item in items if item.get("reason") == RETENTION_FINAL
                 }
                 start, end, last, reports, pending = collect_reports(
-                    client, channel.external_id, videos, stamp, pending=pending, retention_states=states,
+                    client, channel.external_id, videos, stamp, pending=pending, saved_initial=saved_initial, retention_states=states,
                     retention_final=final_windows,
                     previous_last=previous.last_report_date if previous else None,
                     before_optional=lambda: refresh_source_timings(
