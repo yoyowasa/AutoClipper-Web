@@ -7,6 +7,7 @@ from app.intelligence.evaluation_rules import PACIFIC, initial_window
 
 
 RETENTION_WINDOWS = {"retention7": 7, "retention30": 30}
+INITIAL_WINDOWS = {"first30": 30, "first7": 7}
 RETENTION_DEFINITION = "youtube-retention-v1"
 # Reports can silently truncate endDate. Allow the documented 48–72 hour
 # processing delay after the last Pacific day has fully ended.
@@ -63,17 +64,47 @@ def optional_requests(videos, start: date, end: date, last: date) -> list[Report
     for offset in range(0, len(ids), 100):
         for kind, dimensions in (("video_period", "video"), ("video_format", "video,creatorContentType")):
             requests.append(ReportRequest(kind, last - timedelta(days=27), last, dimensions, ids[offset:offset + 100]))
+    requests.extend(initial_requests(videos, last))
+    return requests
+
+
+def initial_requests(videos, last):
     for video in videos:
-        for kind, days in (("first30", 30), ("first7", 7)):
+        for kind, days in INITIAL_WINDOWS.items():
             begin, finish = initial_window(video.published_at, days)
             if finish <= last:
-                requests.append(ReportRequest(kind, begin, finish, "creatorContentType", [video.id]))
-    return requests
+                yield ReportRequest(kind, begin, finish, "creatorContentType", [video.id])
+
+
+def resume_requests(videos, last, previous_last, pending, saved_initial):
+    available = {video.id for video in videos}
+    initial, backlog = [], []
+    eligible = {(request.kind, request.video_ids[0], request.start, request.end): request
+                for request in initial_requests(videos, last)}
+    for key in saved_initial:
+        eligible.pop(key, None)
+    for item in pending:
+        kind = item["kind"]
+        begin, finish = date.fromisoformat(item["start"]), date.fromisoformat(item["end"])
+        ids = [video_id for video_id in item["videoIds"] if video_id in available]
+        if kind in INITIAL_WINDOWS:
+            for video_id in ids:
+                request = eligible.pop((kind, video_id, begin, finish), None)
+                if request is not None:
+                    initial.append(request)
+        elif ids:
+            backlog.append(ReportRequest(kind, begin, finish, item["dimensions"], ids))
+    fresh = split_video_day_requests([video.id for video in videos], last, last) if previous_last and last > previous_last else []
+    # New windows take priority over daily collection. With no new windows,
+    # retain the fresh daily slice before resuming older initial requests.
+    if eligible:
+        return initial + list(eligible.values()) + fresh + backlog
+    return fresh + initial + backlog
 
 
 def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: datetime, *,
                     pending: list[dict] | None = None, retention_states=None, retention_final=(),
-                    previous_last=None, before_optional=None):
+                    previous_last=None, before_optional=None, saved_initial=()):
     """The basic collect_self periods; no diagnosis/derived metrics/deep reports."""
     end = stamp.replace(tzinfo=UTC).astimezone(PACIFIC).date() - timedelta(days=1)
     start = end - timedelta(days=59)
@@ -97,20 +128,13 @@ def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: date
     if before_optional:
         before_optional()
     if pending:
-        available = {video.id for video in videos}
-        requests = [ReportRequest(item["kind"], date.fromisoformat(item["start"]), date.fromisoformat(item["end"]),
-                                  item["dimensions"], [id for id in item["videoIds"] if id in available]) for item in pending]
-        requests = [request for request in requests if request.video_ids]
-        if previous_last and last > previous_last:
-            # Keep the newly available video day fresh while older normal
-            # requests drain. Same-day reruns can reuse the saved daily slice.
-            requests = split_video_day_requests([video.id for video in videos], last, last) + requests
+        requests = resume_requests(videos, last, previous_last, pending, saved_initial)
     else:
         requests = optional_requests(videos, start, end, last)
     checkpoint = []
-    first7_count = 0
+    initial_count = 0
     for index, request in enumerate(requests):
-        if request.kind in {"first7", "first30"} and first7_count >= INITIAL_LIMIT:
+        if request.kind in INITIAL_WINDOWS and initial_count >= INITIAL_LIMIT:
             checkpoint = [item.checkpoint() for item in requests[index:]]
             break
         error = None
@@ -122,7 +146,7 @@ def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: date
             if failure.code != "API_5XX":
                 raise
             rows, error = [], failure
-        first7_count += request.kind in {"first7", "first30"}
+        initial_count += request.kind in INITIAL_WINDOWS
         for video_id in request.video_ids:
             video_rows = [row for row in rows if row.get("video", video_id) == video_id]
             reports.append(CollectedReport(request.kind, request.start, request.end, video_rows, video_id, error))

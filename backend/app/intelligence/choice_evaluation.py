@@ -31,7 +31,10 @@ def initial_report(video, rows, last, stamp, days):
         return missing_report(f"FIRST{days}_NOT_READY", start, end)
     if last is None or end > last:
         return missing_report("REPORT_NOT_RETURNED", start, end)
-    return native_window(rows, f"first{days}", start, end, expected_format=video.format)
+    report = native_window(rows, f"first{days}", start, end, expected_format=video.format)
+    if report.reason == "NO_ROWS":
+        return missing_report("REPORT_NOT_RETURNED", start, end)
+    return report
 
 
 def evaluate_video_goal(video, rows, last, stamp):

@@ -68,6 +68,8 @@ def test_format_goals_apply_only_to_returned_first30(environment, format, views,
     assert goal.status == expected
     assert goal.target_views == (100000 if format == "long" else 1000000)
     assert goal.first30.metrics["views"].value == views
+    if views is None:
+        assert goal.reason == "NO_ROWS"
     assert goal.first7.metrics["views"].value == 500
     assert goal.evidence_ids if views is not None else not goal.evidence_ids
 
@@ -84,6 +86,7 @@ def test_early_and_unreturned_reports_are_unjudged_never_zero(environment):
     video.published_at -= timedelta(days=30)
     missing = evaluate_video_goal(video, [], CLOCK.date(), CLOCK)
     assert missing.status == "insufficient_data" and missing.first30.metrics["views"].value is None
+    assert missing.reason == missing.first7.reason == missing.first30.reason == "REPORT_NOT_RETURNED"
     assert evaluate_video_goal(video, rows, None, CLOCK).status == "insufficient_data"
 
 

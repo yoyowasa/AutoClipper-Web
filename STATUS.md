@@ -1048,3 +1048,13 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - `backend/app/audio/transcribe_faster_whisper.py` のメイン経路で `condition_on_previous_text=False` を指定した。`backend/app/audio/transcript_postprocess.py` では、空白正規化が有効なときに日本語文字に挟まれた空白を除去する。英単語間・英数字と日本語の境界の空白、改行、単語時刻を維持する。
 - `backend/tests/test_transcribe_faster_whisper.py`、`backend/tests/test_transcript_gap_repair.py`、`backend/tests/test_transcript_postprocess.py` で、モデルへの引数と空白・単語時刻の扱いを検証した。Ruff 0.16.10 の `ruff check . ../launcher ../scripts` と関連5ファイルの pytest 118件が成功。全件は `PYTHONPATH=..` で `python -m pytest -q -rs --tb=short` を実行し、2,633件成功、1件失敗、34件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は task-264 の記録と同様に `child.pid` が生成されず失敗した。34件は FFmpeg／ffprobe を利用できずスキップした。
 - 未確認は、別の動画での語尾「ー」の割合と単語間空白の出方。既存ジョブの字幕は変わらない（新しく文字起こしするジョブのみ）。稼働環境での確認は未実施。
+
+## 2026-12-04 task-267 同期の取り残し中でも7日目・30日目の数字を先に取る
+
+- 選択方針の週次判定に必要な初期レポートを、同期の取り残しがある間も取得する。従来の再開経路はチェックポイントだけを処理し、`initial_window` が新たに終了した動画の取得要求を作っていなかった。
+- `backend/app/intelligence/collection.py` と `backend/app/intelligence/sync.py` で、期間末が取得可能な最新日以前の `first7`／`first30` を、再生数の有効な保存行とチェックポイントに照合する。未取得の要求を取り残しの動画日別・期間別などより先に処理し、上限で未処理の要求はチェックポイントに残す。取り残しがない通常同期は既存の要求順を維持する。
+- `backend/app/intelligence/choice_evaluation.py` で、期間終了後に再生数の行が無い場合（未取得・空の応答とも）は、`NO_ROWS` ではなく `REPORT_NOT_RETURNED` と表示する。期間と評価基準は既存どおり。
+- `backend/tests/test_intelligence_report_chunking.py` と `backend/tests/test_choice_evaluation.py` で、取得順、保存済みの除外、上限超過分の再開、通常同期の順序、欠損理由を検証。関連 pytest 61件成功。ロック指定の Ruff 0.16.10 で `ruff check . ../launcher ../scripts --no-cache` 成功。
+- backend 全件は `PYTHONPATH=..` で `python -m pytest -q -rs --tb=short` を実行し、2,634件成功、1件失敗、34件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は task-265 の記録と同じく `child.pid` が生成されず失敗。34件は FFmpeg／ffprobe が利用できずスキップ。
+- 未確認は、稼働の次回同期で該当動画の first7 が保存されるか、12/07 の週次分析での判定。
+- 制限: 空の応答で再生数が無いまま保存された `first7`／`first30` は取得済みに数えないため、取り残しがある同期のたびに再要求される（1回の同期あたり `INITIAL_LIMIT` の範囲内）。2026-12-04 時点の保存行で再生数が無いものは0件。

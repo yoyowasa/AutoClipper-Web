@@ -5,6 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+import app.intelligence.collection as collection
 import app.intelligence.sync as sync
 import app.intelligence.youtube_client as youtube_client
 from app.intelligence.collection import split_video_day_requests
@@ -113,7 +114,7 @@ def test_retry_wait_and_attempts_respect_deadline_and_request_limit():
     assert error.value.code == "SYNC_LIMIT" and api.requests == MAX_REQUESTS and waits == [0.25]
 
 
-def channel_transport(count, calls, fail=None):
+def channel_transport(count, calls, fail=None, *, published=None):
     ids = [f"video{i:06}" for i in range(count)]
     def mocked(request):
         calls.append(request)
@@ -130,7 +131,8 @@ def channel_transport(count, calls, fail=None):
             return httpx.Response(200, json=payload)
         if endpoint == "videos":
             return httpx.Response(200, json={"items": [{"id": id, "snippet": {
-                "channelId": CHANNEL_ID, "title": "公開動画", "publishedAt": "2026-08-01T00:00:00Z"},
+                "channelId": CHANNEL_ID, "title": "公開動画",
+                "publishedAt": (published or {}).get(id, "2026-08-01T00:00:00Z")},
                 "contentDetails": {"duration": "PT1M"}, "status": {"privacyStatus": "public"}}
                 for id in params["id"].split(",")]})
         if endpoint != "reports":
@@ -193,6 +195,8 @@ def test_20_videos_keep_normal_sync_during_retention_backfill(client, environmen
         assert saved.status == "success" and saved.request_count == 75 and not saved.truncated
         assert not any(item["kind"] == "pending_reports" for item in saved.missing_reports)
         dimensions = [r.url.params.get("dimensions") for r in calls if r.url.path.endswith("/reports")]
+        assert dimensions[:12] == ["day", None, None, *["day,video"] * 7, "video", "video,creatorContentType"]
+        assert dimensions[12:52] == ["creatorContentType"] * 40
         assert "day,video" in dimensions
         assert dimensions.count("creatorContentType") == 40
         assert dimensions[-20:] == ["elapsedVideoTimeRatio"] * 20
@@ -201,6 +205,53 @@ def test_20_videos_keep_normal_sync_during_retention_backfill(client, environmen
     assert len(daily) == 1200
     curves = environment.db.scalars(select(VideoDailyStat).where(VideoDailyStat.kind.in_(["retention7", "retention30"]))).all()
     assert len(curves) == 40
+
+
+def test_backlog_prioritizes_new_initial_reports_and_checkpoints_overflow(client, environment, monkeypatch):
+    saved = run_sync(environment, enqueue(client, environment), channel_transport(1, []))
+    old_first7 = environment.db.scalar(select(VideoDailyStat).where(VideoDailyStat.kind == "first7"))
+    daily = collection.ReportRequest("video_day", START, START, "day,video", ["video000000"]).checkpoint()
+    already_saved = collection.ReportRequest(
+        "first7", old_first7.period_start, old_first7.period_end, "creatorContentType", ["video000000"],
+    ).checkpoint()
+    saved.missing_reports = [{"kind": "pending_reports", "reason": "SYNC_LIMIT", "requests": [daily, already_saved]}]
+    saved.status = "partial"
+    environment.db.commit()
+
+    monkeypatch.setattr(collection, "INITIAL_LIMIT", 2)
+    monkeypatch.setattr(sync, "now", lambda: CLOCK + timedelta(days=1))
+    published = {"video000001": "2026-10-08T12:00:00Z", "video000002": "2026-09-15T12:00:00Z"}
+    calls = []
+    run_id = client.post("/api/intelligence/channels/1/sync").json()["id"]
+    resumed = run_sync(environment, run_id, channel_transport(3, calls, published=published))
+    filtered = [r.url.params for r in calls if r.url.path.endswith("/reports") and r.url.params.get("filters")
+                and r.url.params.get("dimensions") != "elapsedVideoTimeRatio"]
+    assert [(r["dimensions"], r["filters"], r["endDate"]) for r in filtered] == [
+        ("creatorContentType", "video==video000001", "2026-10-15"),
+        ("creatorContentType", "video==video000002", "2026-10-15"),
+    ]
+    assert resumed.status == "partial" and resumed.error_code == "SYNC_LIMIT"
+    remaining = next(item["requests"] for item in resumed.missing_reports if item["kind"] == "pending_reports")
+    assert [(item["kind"], item["videoIds"]) for item in remaining] == [
+        ("first7", ["video000002"]), ("video_day", ["video000001", "video000002", "video000000"]),
+        ("video_day", ["video000000"]),
+    ]
+    assert remaining[-1] == daily
+    initial = environment.db.scalars(select(VideoDailyStat).where(
+        VideoDailyStat.sync_run_id == run_id, VideoDailyStat.kind.in_(collection.INITIAL_WINDOWS),
+    )).all()
+    assert {(row.kind, row.video_id, row.values["views"]) for row in initial} == {
+        ("first7", "video000001", 1), ("first30", "video000002", 1),
+    }
+
+    calls.clear()
+    next_id = client.post("/api/intelligence/channels/1/sync").json()["id"]
+    assert run_sync(environment, next_id, channel_transport(3, calls, published=published)).status == "success"
+    filtered = [r.url.params for r in calls if r.url.path.endswith("/reports") and r.url.params.get("filters")
+                and r.url.params.get("dimensions") != "elapsedVideoTimeRatio"]
+    assert [r["dimensions"] for r in filtered] == ["creatorContentType", "day,video", "day"]
+    assert filtered[0]["filters"] == "video==video000002" and filtered[0]["endDate"] == "2026-09-22"
+    assert filtered[2]["filters"] == "video==video000000" and filtered[2]["endDate"] == str(START)
 
 
 def test_request_limit_defers_exact_unfinished_requests_until_next_sync(client, environment, monkeypatch):
@@ -217,7 +268,7 @@ def test_request_limit_defers_exact_unfinished_requests_until_next_sync(client, 
     resumed = run_sync(environment, next_id, channel_transport(3, calls))
     assert resumed.status == "partial" and resumed.request_count == 8
     remaining = next(item["requests"] for item in resumed.missing_reports if item["kind"] == "pending_reports")
-    assert len(remaining) == 5 and remaining[0]["kind"] == "first7"
+    assert remaining == [*pending[3:], pending[0]]
     for _ in range(3):
         final_id = client.post("/api/intelligence/channels/1/sync").json()["id"]
         final = run_sync(environment, final_id, channel_transport(3, []))
