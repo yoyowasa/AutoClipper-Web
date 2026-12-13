@@ -1,4 +1,4 @@
-import type { ClipTextStyle, SubtitleStyleOverride } from "../types";
+import type { ClipTextStyle, SubtitleReviewClip, SubtitleReviewDocument, SubtitleStyleOverride } from "../types";
 
 // One-click colours for the subtitle rows. A colour is the colour part of a per-subtitle style;
 // size, font and position stay with each subtitle.
@@ -19,14 +19,46 @@ export function speakerColorOf(style?: Partial<ClipTextStyle> | null): SpeakerCo
 
 export const speakerColorKey = (color: SpeakerColor) => SPEAKER_COLOR_KEYS.map((key) => color[key] ?? "").join("|");
 
-/** Colours already used in this job come first, then the ones remembered for the character. */
-export function speakerColors(styleLists: SubtitleStyleOverride[][], remembered: SpeakerColor[]): SpeakerColor[] {
-  const found = new Map<string, SpeakerColor>();
+export type SpeakerColorSlots = [SpeakerColor | null, SpeakerColor | null, SpeakerColor | null, SpeakerColor | null];
+
+function initialSpeakerColorSlots(styleLists: SubtitleStyleOverride[][], remembered: (SpeakerColor | null)[]): SpeakerColorSlots {
   const used = styleLists.flatMap((list) => [...list].sort((a, b) => a.start - b.start).map((item) => speakerColorOf(item.style)));
-  for (const color of [...used, ...remembered]) {
-    if (color && !found.has(speakerColorKey(color))) found.set(speakerColorKey(color), color);
+  const colors = [...new Map([...remembered, ...used].filter((color) => color !== null)
+    .map((color) => [speakerColorKey(color), color])).values()];
+  return [colors[0] ?? null, colors[1] ?? null, colors[2] ?? null, colors[3] ?? null];
+}
+
+/** Per-clip subtitle lock, with the caller checking the current review mutation/selection lock. */
+export function canReplaceSubtitleColors(review: Pick<SubtitleReviewDocument, "state" | "subtitleOnlyAuto">,
+  clip: Pick<SubtitleReviewClip, "confirmed">): boolean {
+  if (clip.confirmed) {
+    return Boolean(review.subtitleOnlyAuto && ["awaiting_review", "render_queued", "rendering", "completed"].includes(review.state));
   }
-  return [...found.values()].slice(0, MAX_SPEAKER_COLORS);
+  return review.state === "awaiting_review";
+}
+
+export function replaceSubtitleColors(clips: { id: string; styles: SubtitleStyleOverride[]; editable: boolean }[],
+  previous: SpeakerColor, next: SpeakerColor) {
+  const updates: { id: string; subtitleStyles: SubtitleStyleOverride[] }[] = [];
+  let skipped = 0;
+  if (speakerColorKey(previous) === speakerColorKey(next)) return { updates, skipped };
+  for (const clip of clips) {
+    let changed = false;
+    const subtitleStyles = clip.styles.map((item) => {
+      const color = speakerColorOf(item.style);
+      if (!color || speakerColorKey(color) !== speakerColorKey(previous)) return item;
+      if (!clip.editable) {
+        skipped++;
+        return item;
+      }
+      changed = true;
+      const style = { ...item.style };
+      for (const key of SPEAKER_COLOR_KEYS) delete style[key];
+      return { ...item, style: { ...style, ...next } };
+    });
+    if (changed) updates.push({ id: clip.id, subtitleStyles });
+  }
+  return { updates, skipped };
 }
 
 export function hasSpeakerColor(styles: SubtitleStyleOverride[], segment: Range, color: SpeakerColor): boolean {
@@ -59,35 +91,40 @@ export function subtitlesBetween<T extends Range & { id: string }>(segments: T[]
   return from < 0 ? [ordered[to]] : ordered.slice(Math.min(from, to), Math.max(from, to) + 1);
 }
 
-const storageKey = (character: string) => `autoclipper.speakerColors.v1:${character}`;
-type ColorStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+const storageKey = (character: string, version: 1 | 2) => `autoclipper.speakerColors.v${version}:${character}`;
+type ColorStorage = Pick<Storage, "getItem" | "setItem">;
 
-export function rememberedColorsText(storage: ColorStorage | undefined, character: string): string {
+export function speakerColorsText(storage: ColorStorage | undefined, character: string, version: 1 | 2): string {
   try {
-    return storage?.getItem(storageKey(character)) ?? "";
+    return storage?.getItem(storageKey(character, version)) ?? "";
   } catch {
     return "";
   }
 }
 
-export function parseRememberedColors(text: string): SpeakerColor[] {
+function parseColors(text: string): (SpeakerColor | null)[] | null {
   try {
-    const parsed: unknown = JSON.parse(text || "[]");
-    if (!Array.isArray(parsed)) return [];
-    return speakerColors([], parsed.map((item) => speakerColorOf(item as Partial<ClipTextStyle>)).filter((item) => item !== null));
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) ? parsed.map((item) => speakerColorOf(item)) : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-export const readRememberedColors = (storage: ColorStorage | undefined, character: string) =>
-  parseRememberedColors(rememberedColorsText(storage, character));
+export function loadSpeakerColorSlots(v2: string, v1: string, styleLists: SubtitleStyleOverride[][]): SpeakerColorSlots {
+  const slots = parseColors(v2);
+  if (slots?.length === MAX_SPEAKER_COLORS) return [slots[0], slots[1], slots[2], slots[3]];
+  return initialSpeakerColorSlots(styleLists, parseColors(v1) ?? []);
+}
 
-export function writeRememberedColors(storage: ColorStorage | undefined, character: string, colors: SpeakerColor[]): void {
+export function commitSpeakerColorSlot(storage: ColorStorage | undefined, character: string, slots: SpeakerColorSlots,
+  index: number, color: SpeakerColor | null): SpeakerColorSlots {
+  const next: SpeakerColorSlots = [...slots];
+  next[index] = speakerColorOf(color);
   try {
-    if (colors.length) storage?.setItem(storageKey(character), JSON.stringify(colors.slice(0, MAX_SPEAKER_COLORS)));
-    else storage?.removeItem(storageKey(character));
+    storage?.setItem(storageKey(character, 2), JSON.stringify(next));
   } catch {
-    // Remembering colours is a convenience; the buttons still work for this job.
+    // The caller still uses the updated slots for this job when browser storage is unavailable.
   }
+  return next;
 }

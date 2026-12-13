@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { hasSpeakerColor, paintSubtitles, parseRememberedColors, rememberedColorsText, speakerColorKey, speakerColors,
-  subtitlesBetween, writeRememberedColors, type SpeakerColor } from "../../lib/subtitleReview/speakerColors";
+import { useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { canReplaceSubtitleColors, commitSpeakerColorSlot, hasSpeakerColor, loadSpeakerColorSlots, paintSubtitles,
+  replaceSubtitleColors, SPEAKER_COLOR_KEYS, speakerColorOf, speakerColorsText, subtitlesBetween, type SpeakerColor,
+  type SpeakerColorSlots } from "../../lib/subtitleReview/speakerColors";
 import { captionRowKey } from "../../lib/subtitleReview/captionAutosave";
 import { bulkEditableSegments, clipSegmentDrafts, sharedSubtitleNotice } from "../../lib/subtitleReview/sharedSegments";
 
@@ -14,36 +15,73 @@ import type { SubtitleReviewViewContext } from "../../lib/subtitleReview/hooks/c
 import { ReviewClipActions } from "./ReviewActions";
 import { longEditedSubtitleWarning } from "../../lib/subtitleTiming";
 
-const colorStorage = () => (typeof window === "undefined" ? undefined : window.localStorage);
+function colorStorage() {
+  try {
+    return typeof window === "undefined" ? undefined : window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
+
 const COLORS_CHANGED = "autoclipper-speaker-colors";
 const watchColors = (notify: () => void) => {
   window.addEventListener(COLORS_CHANGED, notify);
   window.addEventListener("storage", notify);
   return () => { window.removeEventListener(COLORS_CHANGED, notify); window.removeEventListener("storage", notify); };
 };
-function rememberColors(character: string, colors: SpeakerColor[]) {
-  writeRememberedColors(colorStorage(), character, colors);
-  window.dispatchEvent(new Event(COLORS_CHANGED));
+
+const colorLabels = { primaryColor: "文字色", outlineColor: "縁取り色", outerOutlineColor: "外側の縁取り色" };
+const defaultColors = { primaryColor: "#FFFFFF", outlineColor: "#000000", outerOutlineColor: "#FFFFFF" };
+type Props = { context: SubtitleReviewViewContext; showStyleControls?: boolean };
+
+export function ReviewSubtitleSegments(props: Props) {
+  const { review, selectedClip } = props.context;
+  if (!review || !selectedClip) return null;
+  return <SubtitleSegments key={JSON.stringify([review.jobId, review.characterPresetName])} {...props} />;
 }
 
-export function ReviewSubtitleSegments({ context, showStyleControls = true }: { context: SubtitleReviewViewContext; showStyleControls?: boolean }) {
-  // Colour buttons: the last painted row anchors a Shift+click range; colours are remembered per character in this browser.
+function SubtitleSegments({ context, showStyleControls = true }: Props) {
   const [captionInteraction, setCaptionInteraction] = useState(0);
   const colorAnchorRef = useRef<string | null>(null);
-  const character = context.review?.characterPresetName ?? "";
-  const rememberedText = useSyncExternalStore(watchColors, () => rememberedColorsText(colorStorage(), character), () => "");
-  const remembered = useMemo(() => parseRememberedColors(rememberedText), [rememberedText]);
-  const jobStyleLists = (context.review?.clips ?? []).map((clip) =>
-    context.clipContentDrafts?.[clip.id]?.subtitleStyles ?? clip.subtitleStyles ?? []);
-  const rowColors = speakerColors(jobStyleLists, remembered);
-  const rowColorKeys = rowColors.map(speakerColorKey).join(",");
-  useEffect(() => {
-    // Keep what this job uses for the character's next job.
-    if (rowColorKeys && rowColorKeys !== remembered.map(speakerColorKey).join(",")) {
-      rememberColors(character, rowColors);
+  const character = context.review.characterPresetName ?? "";
+  const v1 = useSyncExternalStore(watchColors, () => speakerColorsText(colorStorage(), character, 1), () => "");
+  const v2 = useSyncExternalStore(watchColors, () => speakerColorsText(colorStorage(), character, 2), () => "");
+  const stylesFor = (clip: SubtitleReviewViewContext["review"]["clips"][number]) =>
+    context.clipContentDrafts?.[clip.id]?.subtitleStyles ??
+    (context.selectedClip?.id === clip.id ? context.selectedClipContentDraft?.subtitleStyles : undefined) ??
+    clip.subtitleStyles ?? [];
+  // Only the initial job styles seed empty browser storage. Individual formatting never changes the slots.
+  const [initialStyles] = useState(() => context.review.clips.map(stylesFor));
+  const [unsavedSlots, setUnsavedSlots] = useState<SpeakerColorSlots | null>(null);
+  const storedSlots = useMemo(() => loadSpeakerColorSlots(v2, v1, initialStyles), [v2, v1, initialStyles]);
+  const rowColors = unsavedSlots ?? storedSlots;
+  const [colorEditorOpen, setColorEditorOpen] = useState(false);
+  const [colorEdit, setColorEdit] = useState<{ index: number; color: SpeakerColor; replace: boolean } | null>(null);
+  const [skippedColors, setSkippedColors] = useState(0);
+  const colorEditorId = useId();
+
+  function saveColorSlot(index: number, picked: SpeakerColor | null, replace = false) {
+    if (!context.isSubtitleEditable) return;
+    // Colour inputs give lowercase hex; slots and painted subtitles use the same uppercase form.
+    const color = speakerColorOf(picked);
+    const previous = rowColors[index];
+    let skipped = 0;
+    if (replace && previous && color) {
+      const { review, updateClipContentDraft } = context;
+      const result = replaceSubtitleColors(review.clips.map((clip) => ({
+        id: clip.id, styles: stylesFor(clip), editable: canReplaceSubtitleColors(review, clip),
+      })), previous, color);
+      for (const { id, subtitleStyles } of result.updates) updateClipContentDraft(id, { subtitleStyles });
+      skipped = result.skipped;
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowColorKeys, character]);
+    const storage = colorStorage();
+    const next = commitSpeakerColorSlot(storage, character, rowColors, index, color);
+    setUnsavedSlots(speakerColorsText(storage, character, 2) === JSON.stringify(next) ? null : next);
+    setSkippedColors(skipped);
+    setColorEdit(null);
+    window.dispatchEvent(new Event(COLORS_CHANGED));
+  }
+
   const {
     selectedClip,
     review,
@@ -104,14 +142,56 @@ export function ReviewSubtitleSegments({ context, showStyleControls = true }: { 
                       {selectedSegments.length}件
                     </p>
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-3 text-xs text-neutral-500">
-                    {showStyleControls && rowColors.length > 0 ? <>
-                      <span>色ボタン：1クリックでその字幕の色を変更。Shift＋クリックで前に塗った字幕からまとめて変更。</span>
-                      <button type="button" className="shrink-0 underline" onClick={() => {
-                        rememberColors(character, speakerColors(jobStyleLists, []));
-                      }}>使っていない色を消す</button>
-                    </> : showStyleControls ? <span>字幕の書式で色を変えると、その色のボタンが各字幕に出ます。</span> : null}
-                  </div>
+                  {showStyleControls && (
+                    <div className="mt-2 space-y-2 text-xs text-neutral-700">
+                      <p>1クリックで色を変更。Shift＋クリックで前に塗った字幕からまとめて変更。</p>
+                      <button type="button" className="font-semibold text-sky-800 underline disabled:opacity-50"
+                        disabled={!isSubtitleEditable} aria-expanded={colorEditorOpen} aria-controls={colorEditorId}
+                        onClick={() => { setColorEditorOpen(!colorEditorOpen); setColorEdit(null); }}>
+                        色ボタンを編集
+                      </button>
+                      {colorEditorOpen && <fieldset id={colorEditorId} aria-label="色ボタンの設定" disabled={!isSubtitleEditable} className="space-y-2">
+                        {rowColors.map((color, index) => (
+                          <div className="space-y-2 rounded border border-neutral-200 p-2" key={index}>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold">色{index + 1}</span>
+                              {color ? <span className="h-5 w-5 rounded-full border-2" aria-hidden="true"
+                                style={{ backgroundColor: color.primaryColor ?? defaultColors.primaryColor,
+                                  borderColor: color.outlineColor ?? defaultColors.outlineColor }} /> : <span>未設定</span>}
+                              {colorEdit?.index !== index && <button type="button" className="text-sky-800 underline"
+                                aria-label={`色${index + 1}を編集`} disabled={colorEdit !== null}
+                                onClick={() => setColorEdit({ index, color: color ?? defaultColors, replace: true })}>編集</button>}
+                              {color && colorEdit?.index !== index && <button type="button" className="text-neutral-700 underline"
+                                aria-label={`色${index + 1}の枠を空にする`} disabled={colorEdit !== null}
+                                onClick={() => saveColorSlot(index, null)}>この枠を空にする</button>}
+                            </div>
+                            {colorEdit?.index === index && <>
+                              <div className="flex flex-wrap gap-3">
+                                {SPEAKER_COLOR_KEYS.map((key) => <label className="flex items-center gap-1" key={key}>
+                                  {colorLabels[key]}
+                                  <input type="color" value={colorEdit.color[key] ?? defaultColors[key]}
+                                    onChange={(event) => setColorEdit({ ...colorEdit,
+                                      color: { ...colorEdit.color, [key]: event.target.value } })} />
+                                </label>)}
+                              </div>
+                              <label className="flex items-start gap-1">
+                                <input type="checkbox" checked={colorEdit.replace}
+                                  onChange={(event) => setColorEdit({ ...colorEdit, replace: event.target.checked })} />
+                                この動画でこの色を使っている字幕も新しい色にする
+                              </label>
+                              <div className="flex gap-2">
+                                <button type="button" className="rounded bg-sky-700 px-2 py-1 text-white"
+                                  onClick={() => saveColorSlot(index, colorEdit.color, colorEdit.replace)}>決定</button>
+                                <button type="button" className="rounded border border-neutral-300 px-2 py-1"
+                                  onClick={() => setColorEdit(null)}>取消</button>
+                              </div>
+                            </>}
+                          </div>
+                        ))}
+                      </fieldset>}
+                      {skippedColors > 0 && <p role="status">編集できない字幕 {skippedColors} 件は変更しませんでした。</p>}
+                    </div>
+                  )}
                 </div>
 
                 <SelectionWarnings clip={selectedClip} seek={seekToSubtitle} />
@@ -312,8 +392,9 @@ export function ReviewSubtitleSegments({ context, showStyleControls = true }: { 
                             ) : null}
                             {showStyleControls && selectedClipContentDraft ? <span className="flex items-center gap-1" aria-label="字幕の色">
                               {rowColors.map((color, colorIndex) => {
+                                if (!color) return null;
                                 const pressed = hasSpeakerColor(selectedClipContentDraft.subtitleStyles, segment, color);
-                                return <button type="button" key={speakerColorKey(color)} disabled={!isSubtitleEditable}
+                                return <button type="button" key={colorIndex} disabled={!isSubtitleEditable}
                                   aria-label={`色${colorIndex + 1}にする`} aria-pressed={pressed}
                                   title="クリックでこの色（もう一度で戻す）。Shift＋クリックで前に塗った字幕からここまで"
                                   className={`h-6 w-6 rounded-full border-2 disabled:opacity-50 ${pressed ? "ring-2 ring-sky-600 ring-offset-1" : ""}`}
