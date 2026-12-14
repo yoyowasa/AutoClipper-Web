@@ -10,11 +10,19 @@ from app.candidates.merge_boundaries import Candidate
 from app.candidates.select_candidates import CandidateSelection
 from app.jobs.queue import get_enqueue_thumbnail_copy, get_enqueue_thumbnail_regeneration
 from app.jobs.subtitle_review import build_subtitle_review, write_subtitle_review, subtitle_review_output_path
-from app.jobs.thumbnail_copy import build_copy_input, copy_state_path, run_thumbnail_copy_generation, write_copy_state
+from app.jobs.thumbnail_copy import (
+    build_copy_input,
+    copy_state_path,
+    generate_validated_copy,
+    read_copy_state,
+    run_thumbnail_copy_generation,
+    write_copy_state,
+)
 from app.jobs.thumbnail_regeneration import run_export_thumbnail_regeneration
 from app.main import app
 from app.models import ExportItem, Job
 from app.scoring.thumbnail_copy import (
+    THUMBNAIL_COPY_PROMPT,
     THUMBNAIL_COPY_PROMPT_VERSION,
     ThumbnailCopyResult,
     THUMBNAIL_COPY_SCHEMA,
@@ -198,7 +206,17 @@ def test_thumbnail_copy_bridge_schema_is_allowlisted(tmp_path):
     assert generator.task == parsed.task
     assert generator.response_schema == THUMBNAIL_COPY_SCHEMA
     assert "subjectName" in parsed.response_schema["required"]
+    assert THUMBNAIL_COPY_PROMPT_VERSION == "thumbnail_copy_v5"
     assert THUMBNAIL_COPY_PROMPT_VERSION in generator.system_prompt
+
+
+def test_prompt_v5_guides_diversity_and_previous_suggestions():
+    assert THUMBNAIL_COPY_PROMPT_VERSION == "thumbnail_copy_v5"
+    assert "3案のうち1案以上で、その人物名をupperかlower（主見出し）に入れる。" in THUMBNAIL_COPY_PROMPT
+    assert "3案すべてを人物名で始めない。" in THUMBNAIL_COPY_PROMPT
+    assert "公開タイトルにすでに出ている発言・言い回しを、主見出し（upper/lower）の中心にしない。" in THUMBNAIL_COPY_PROMPT
+    assert "3案は、主見出しの軸にする字幕の発言・場面をそれぞれ別にする。" in THUMBNAIL_COPY_PROMPT
+    assert "previousSuggestions" in THUMBNAIL_COPY_PROMPT
 
 
 def subject_result(payload, *, name="イヴ・クライン"):
@@ -229,14 +247,25 @@ def test_subject_name_uses_exact_input_and_all_three_main_lines(source):
         validate_copy_subject(result, payload["segments"], payload["publicationTitle"])
 
 
-@pytest.mark.parametrize("missing_index", [0, 1, 2])
-def test_subject_name_is_required_in_each_suggestion(missing_index):
+@pytest.mark.parametrize("present_index", [0, 1, 2])
+@pytest.mark.parametrize("main_line", ["upper", "lower"])
+def test_subject_name_requires_at_least_one_main_line(present_index, main_line):
     payload = {"segments": [{"segmentId": "seg", "text": "イヴ・クラインは絵の勉強より柔道を選んだ。"}]}
     result = subject_result(payload)
-    result.suggestions[missing_index].heading = "イヴ・クライン"
-    result.suggestions[missing_index].upper = "青と金の正体"
-    result.suggestions[missing_index].lower = "顔料まで開発!?"
-    with pytest.raises(ThumbnailCopySubjectError, match="3案すべて"):
+    for index, item in enumerate(result.suggestions):
+        if index == present_index:
+            item.heading = "天才芸術家の素顔"
+            item.upper = "イヴ・クライン" if main_line == "upper" else "青と金の正体"
+            item.lower = "イヴ・クライン" if main_line == "lower" else "顔料まで開発!?"
+        else:
+            item.heading = "イヴ・クライン" if index == 0 else "展示の裏側"
+            item.upper = "青と金の正体"
+            item.lower = "顔料まで開発!?"
+    validate_copy_subject(result, payload["segments"], "")
+    result.suggestions[present_index].heading = "イヴ・クライン"
+    result.suggestions[present_index].upper = "青と金の正体"
+    result.suggestions[present_index].lower = "顔料まで開発!?"
+    with pytest.raises(ThumbnailCopySubjectError, match="1案以上"):
         validate_copy_subject(result, payload["segments"], "")
 
 
@@ -272,9 +301,10 @@ def test_subject_violation_retries_and_exposes_failure_reason(client, violation,
         if violation == "unknown_name":
             result = subject_result(payload, name="イブ・クライン")
         else:
-            result.suggestions[2].heading = "イヴ・クライン" if violation == "heading_only" else "西洋彫刻のタブー"
-            result.suggestions[2].upper = "本物の人間から"
-            result.suggestions[2].lower = "型を取った？"
+            for item in result.suggestions:
+                item.heading = "イヴ・クライン" if violation == "heading_only" else "西洋彫刻のタブー"
+                item.upper = "本物の人間から"
+                item.lower = "型を取った？"
         return result
 
     endpoint = "/api/exports/exp_thumbnail_style/thumbnail/copy"
@@ -287,14 +317,15 @@ def test_subject_violation_retries_and_exposes_failure_reason(client, violation,
     assert calls[1]["publicationTitle"] == calls[0]["publicationTitle"]
     assert calls[1]["correction"]["reason"]
     assert calls[1]["correction"]["previousResponse"]["subjectName"]
-    assert "upperかlower" in calls[1]["correction"]["instruction"]
+    assert "1案以上の upper か lower" in calls[1]["correction"]["instruction"]
+    assert "heading だけの案があってもよい" in calls[1]["correction"]["instruction"]
     state = client.get(endpoint).json()
-    if repair == "success" or violation != "unknown_name":
-        assert len(state["suggestions"]) == (3 if repair == "success" else 2)
+    if repair == "success":
+        assert len(state["suggestions"]) == 3
         assert state["state"] == "ready", state
         assert state["subjectName"] == "イヴ・クライン"
         assert state["error"] is None
-        assert all(state["subjectName"] in s["upper"] or state["subjectName"] in s["lower"] for s in state["suggestions"])
+        assert any(state["subjectName"] in s["upper"] or state["subjectName"] in s["lower"] for s in state["suggestions"])
     else:
         assert state["state"] == "failed", state
         assert state["suggestions"] == []
@@ -389,3 +420,156 @@ def test_old_saved_copy_without_subject_name_is_readable(client):  # noqa: F811
     assert state["subjectName"] == ""
     assert len(state["suggestions"]) == 3
     assert path.read_bytes() == before
+
+
+def test_accumulated_copy_ensures_subject_in_main_line_and_keeps_recommended():
+    payload = {
+        "publicationTitle": "イヴ・クラインの人物紹介",
+        "segments": [{"segmentId": "seg", "text": "イヴ・クラインは絵の勉強より柔道を選んだ。金屏風との接点もあります。"}],
+    }
+    calls = 0
+
+    def make_item(copy_id: str, heading: str, upper: str, lower: str) -> dict:
+        return {
+            "id": copy_id,
+            "heading": heading,
+            "upper": upper,
+            "lower": lower,
+            "reason": "字幕に基づく",
+            "evidence": [{"segmentId": "seg", "quote": "絵の勉強より柔道"}],
+        }
+
+    def generate(current_payload, images):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ThumbnailCopyResult.model_validate({
+                "subjectName": "イヴ・クライン",
+                "recommendedId": "copy_1",
+                "suggestions": [
+                    make_item("copy_1", "記録99回", "イヴ・クライン", "柔道を選んだ"),
+                    make_item("copy_2", "意外な経歴", "絵の勉強より", "柔道を選んだ"),
+                    make_item("copy_3", "日本との縁", "金屏風との", "意外な接点"),
+                ],
+            })
+        if calls == 2:
+            return ThumbnailCopyResult.model_validate({
+                "subjectName": "イヴ・クライン",
+                "recommendedId": "copy_3",
+                "suggestions": [
+                    make_item("copy_1", "記録88回", "イヴ・クライン", "柔道を選んだ"),
+                    make_item("copy_2", "画家の選択", "選んだ道は", "まさかの柔道"),
+                    make_item("copy_3", "最有力案", "金屏風と柔道", "意外な共通点"),
+                ],
+            })
+        return ThumbnailCopyResult.model_validate({
+            "subjectName": "イヴ・クライン",
+            "recommendedId": "copy_2",
+            "suggestions": [
+                make_item("copy_1", "天才芸術家", "イヴ・クライン", "柔道を選んだ理由"),
+                make_item("copy_2", "記録77回", "絵の勉強より", "柔道を選んだ"),
+                make_item("copy_3", "最有力案", "金屏風と柔道", "意外な共通点"),
+            ],
+        })
+
+    attempts = []
+    result = generate_validated_copy(SimpleNamespace(generate=generate), payload, attempts=attempts)
+    assert len(attempts) == 5
+    assert result["subjectName"] == "イヴ・クライン"
+    assert len(result["suggestions"]) == 3
+    assert any("イヴ・クライン" in s["upper"] or "イヴ・クライン" in s["lower"] for s in result["suggestions"])
+    recommended = next(s for s in result["suggestions"] if s["id"] == result["recommendedId"])
+    assert recommended["heading"] == "最有力案"
+
+
+def test_accumulated_copy_rejects_subject_without_any_subject_suggestion():
+    payload = {
+        "publicationTitle": "イヴ・クラインの人物紹介",
+        "segments": [{"segmentId": "seg", "text": "イヴ・クラインは絵の勉強より柔道を選んだ。"}],
+    }
+
+    def generate(current_payload, images):
+        return ThumbnailCopyResult.model_validate({
+            "subjectName": "イヴ・クライン",
+            "recommendedId": "copy_2",
+            "suggestions": [
+                {
+                    "id": "copy_1",
+                    "heading": "記録99回",
+                    "upper": "イヴ・クライン",
+                    "lower": "柔道を選んだ",
+                    "reason": "数値不正",
+                    "evidence": [{"segmentId": "seg", "quote": "絵の勉強より柔道"}],
+                },
+                {
+                    "id": "copy_2",
+                    "heading": "意外な経歴",
+                    "upper": "絵の勉強より",
+                    "lower": "柔道を選んだ",
+                    "reason": "人物名なし",
+                    "evidence": [{"segmentId": "seg", "quote": "絵の勉強より柔道"}],
+                },
+                {
+                    "id": "copy_3",
+                    "heading": "画家の選択",
+                    "upper": "選んだ道は",
+                    "lower": "柔道だった",
+                    "reason": "人物名なし",
+                    "evidence": [{"segmentId": "seg", "quote": "絵の勉強より柔道"}],
+                },
+            ],
+        })
+
+    attempts = []
+    with pytest.raises(ValueError, match="4回作り直し"):
+        generate_validated_copy(SimpleNamespace(generate=generate), payload, attempts=attempts)
+
+
+def test_force_regeneration_passes_previous_suggestions_without_changing_input_hash(client):  # noqa: F811
+    case = seed(client)
+    endpoint = "/api/exports/exp_thumbnail_style/thumbnail/copy"
+    calls = []
+
+    def generate(payload, images):
+        calls.append(payload)
+        result = generated(payload)
+        if len(calls) == 1:
+            for label, item in zip(("甲", "乙", "丙"), result.suggestions, strict=True):
+                item.heading = f"初回見出し{label}"
+                item.upper = f"初回上行{label}"
+                item.lower = f"初回下行{label}"
+        elif len(calls) == 2:
+            result.suggestions[0].heading = "存在しない999円"
+        else:
+            for label, item in zip(("甲", "乙", "丙"), result.suggestions, strict=True):
+                item.heading = f"再生成見出し{label}"
+                item.upper = f"再生成上行{label}"
+                item.lower = f"再生成下行{label}"
+        return result
+
+    assert client.post(endpoint).status_code == 202
+    run_thumbnail_copy_generation(
+        *case.queued[-1], session_factory=case.factory, paths=case.storage, generator=SimpleNamespace(generate=generate)
+    )
+    assert "previousSuggestions" not in calls[0]
+    with case.factory() as db:
+        path = copy_state_path(case.storage, db.get(ExportItem, "exp_thumbnail_style"))
+    first_state = read_copy_state(path)
+    expected_previous = [
+        {"heading": item["heading"], "upper": item["upper"], "lower": item["lower"]}
+        for item in first_state["suggestions"]
+    ]
+
+    assert client.post(endpoint + "?force=true").status_code == 202
+    run_thumbnail_copy_generation(
+        *case.queued[-1], session_factory=case.factory, paths=case.storage, generator=SimpleNamespace(generate=generate)
+    )
+    assert len(calls) == 3
+    assert calls[1]["previousSuggestions"] == expected_previous
+    assert calls[2]["previousSuggestions"] == expected_previous
+    assert "correction" in calls[2]
+    second_state = read_copy_state(path)
+    assert second_state["state"] == "ready"
+    assert second_state["inputHash"] == first_state["inputHash"]
+    assert "previousSuggestions" not in second_state["payload"]
+    assert second_state["previousSuggestions"] == expected_previous

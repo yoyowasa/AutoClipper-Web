@@ -128,16 +128,36 @@ def copy_request(payload: dict, *, start: float, end: float, video_stat) -> dict
     return {"inputHash": sha256(encoded.encode()).hexdigest(), "payload": payload}
 
 
+def extract_previous_suggestions(state: dict) -> list[dict[str, str]]:
+    raw = (state.get("suggestions") or []) if state.get("state") == "ready" else (state.get("previousSuggestions") or [])
+    result = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        entry = {
+            "heading": str(item.get("heading", "")),
+            "upper": str(item.get("upper", "")),
+            "lower": str(item.get("lower", "")),
+        }
+        if any(entry.values()):
+            result.append(entry)
+    return result
+
+
 def queue_copy_generation(db, paths, export, enqueue, *, force: bool) -> ThumbnailCopyState:
     path = copy_state_path(paths, export)
     with subtitle_review_document_lock(paths.job_outputs(export.job_id)):
         request = build_copy_input(db, paths, export)
         previous = read_copy_state(path)
-        if previous.get("inputHash") == request["inputHash"]:
+        same_input = previous.get("inputHash") == request["inputHash"]
+        if same_input:
             if previous.get("state") in {"queued", "generating"} or (previous.get("state") == "ready" and not force):
                 return ThumbnailCopyState.model_validate(previous)
+        previous_suggestions = extract_previous_suggestions(previous) if same_input else []
         next_state = {**request, "clipId": export.candidate_id, "requestId": uuid4().hex, "state": "queued",
                       "suggestions": [], "recommendedId": None, "error": None}
+        if previous_suggestions:
+            next_state["previousSuggestions"] = previous_suggestions
         write_copy_state(path, next_state)
         try:
             enqueue(export.id, next_state["requestId"])
@@ -164,6 +184,7 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
                 request = build_copy_input(db, storage, export)
                 if request["inputHash"] != state["inputHash"]:
                     raise ValueError("確定動画が更新されました。文言を再生成してください。")
+                previous_suggestions = state.get("previousSuggestions") or []
                 state["state"] = "generating"
                 write_copy_state(path, state)
             active = generator or CodexThumbnailCopyGenerator(
@@ -172,7 +193,12 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
                 clip_id=f"thumb_{export.id}",
                 model=os.environ.get("CODEX_TITLE_HOOK_MODEL", "codex-default"),
             )
-            result = generate_validated_copy(active, request["payload"], attempts=attempts)
+            generation_payload = (
+                {**request["payload"], "previousSuggestions": previous_suggestions}
+                if previous_suggestions
+                else request["payload"]
+            )
+            result = generate_validated_copy(active, generation_payload, attempts=attempts)
             with subtitle_review_document_lock(job_dir):
                 latest = read_copy_state(path)
                 if latest.get("requestId") != request_id:
@@ -194,6 +220,10 @@ def run_thumbnail_copy_generation(export_id: str, request_id: str, *, session_fa
                 write_copy_state(path, {**latest, "state": "failed", "error": error, "suggestions": [], "attempts": attempts})
 
 
+def _has_subject_in_main(item: ThumbnailCopySuggestion, subject_name: str) -> bool:
+    return subject_name in item.upper or subject_name in item.lower
+
+
 def generate_validated_copy(active, original_payload: dict, *, attempts: list[dict]) -> dict:
     payload = original_payload
     segments = original_payload["segments"]
@@ -205,16 +235,20 @@ def generate_validated_copy(active, original_payload: dict, *, attempts: list[di
         result = ThumbnailCopyResult.model_validate(active.generate(payload, []).model_dump(by_alias=True))
         rejected = []
         subject_failed = False
+        subject_reason: str | None = None
+        try:
+            if require_subject and not result.subject_name:
+                raise ThumbnailCopySubjectError("必要な人物名が未指定です。")
+            validate_copy_subject(result, segments, title)
+        except ThumbnailCopySubjectError as exc:
+            subject_failed = True
+            subject_reason = str(exc)
+
         ids = [item.id for item in result.suggestions]
         for item in result.suggestions:
             reasons = []
-            try:
-                if require_subject and not result.subject_name:
-                    raise ThumbnailCopySubjectError(f"{item.id} に必要な人物名が未指定です。")
-                validate_copy_subject(result.model_copy(update={"suggestions": [item]}), segments, title)
-            except ThumbnailCopySubjectError as exc:
-                subject_failed = True
-                reasons.append(str(exc))
+            if subject_reason is not None:
+                reasons.append(subject_reason)
             if ids.count(item.id) > 1:
                 reasons.append(f"{item.id} の候補IDが重複しています。")
             try:
@@ -243,28 +277,37 @@ def generate_validated_copy(active, original_payload: dict, *, attempts: list[di
         ]
         if require_subject:
             instructions.append(
-                "字幕・公開タイトルに実在する中心人物名をsubjectNameと全3案のupperかlowerに入れてください。"
-                "headingだけでは不可。"
+                "字幕・公開タイトルに実在する中心人物名を subjectName に入れ、"
+                "3案のうち1案以上の upper か lower に入れてください。heading だけの案があってもよい。"
             )
         payload = {
             **original_payload,
             "correction": {
-                "reason": " ".join(reason for item in rejected for reason in item["reasons"]),
+                "reason": " ".join(dict.fromkeys(reason for item in rejected for reason in item["reasons"])),
                 "previousResponse": result.model_dump(by_alias=True),
                 "instruction": " ".join(instructions),
             },
         }
 
-    if not accepted:
+    eligible = {
+        name: items
+        for name, items in accepted.items()
+        if not name or any(_has_subject_in_main(item, name) for item, _ in items.values())
+    }
+    if not eligible:
         raise ValueError(f"サムネ文言を{len(attempts) - 1}回作り直しましたが、{payload['correction']['reason']}")
 
     # Keep the shared subject consistent across attempts and cap the published list at three.
-    subject_name = max(accepted, key=lambda name: len(accepted[name]))
-    candidates = list(accepted[subject_name].values())
+    subject_name = max(eligible, key=lambda name: len(eligible[name]))
+    candidates = list(eligible[subject_name].values())
     recommended_index = next((i for i, (_, recommended) in enumerate(candidates) if recommended), 0)
     chosen = list(range(min(3, len(candidates))))
     if recommended_index >= 3:
         chosen[-1] = recommended_index
+    if subject_name and not any(_has_subject_in_main(candidates[index][0], subject_name) for index in chosen):
+        subject_index = next(i for i, (item, _) in enumerate(candidates) if _has_subject_in_main(item, subject_name))
+        replace_slot = next(slot for slot in range(len(chosen) - 1, -1, -1) if chosen[slot] != recommended_index)
+        chosen[replace_slot] = subject_index
     suggestions = [
         {**candidates[index][0].model_dump(by_alias=True), "id": f"copy_{slot}"}
         for slot, index in enumerate(chosen, start=1)

@@ -1066,3 +1066,11 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - backend 全件は `PYTHONPATH=..` で `python -m pytest -q -rs --tb=short` を実行し、2,634件成功、1件失敗、34件スキップ。Windows launcher の `test_background_bridge_survives_parent_job_close` は task-265 の記録と同じく `child.pid` が生成されず失敗。34件は FFmpeg／ffprobe が利用できずスキップ。
 - 未確認は、稼働の次回同期で該当動画の first7 が保存されるか、12/07 の週次分析での判定。
 - 制限: 空の応答で再生数が無いまま保存された `first7`／`first30` は取得済みに数えないため、取り残しがある同期のたびに再要求される（1回の同期あたり `INITIAL_LIMIT` の範囲内）。2026-12-04 時点の保存行で再生数が無いものは0件。
+
+## 2026-12-14 task-270 サムネ文言の3案と再生成の作り分け
+
+- 目的: サムネ文言生成で3案すべてが人物名始まり・同じ場面説明・公開タイトルと同じ発言の言い回しに寄り、再生成してもほぼ同じ文言が返る問題を解消する。
+- 変更ファイル: `backend/app/scoring/thumbnail_copy.py`、`backend/app/jobs/thumbnail_copy.py`、`backend/app/jobs/automatic_thumbnail_copy.py`、`backend/tests/test_thumbnail_copy.py`、`backend/tests/test_automatic_thumbnail_copy.py`、`backend/tests/test_thumbnail_face_fallback.py`、`STATUS.md`。
+- 変更内容: プロンプトを `thumbnail_copy_v5` に更新し、中心人物名の主見出し（upper/lower）必須範囲を「3案すべて」から「3案中1案以上」へ変更（`validate_copy_subject` と `generate_validated_copy` の全体検証・上限後集約も合わせて更新）。公開タイトル既出発言の主見出し回避、3案の軸・heading・見せ方の作り分け、既出案 `previousSuggestions` を避ける指示を追加。`queue_copy_generation(force=True)`・`run_thumbnail_copy_generation`・`confirmed_thumbnail_copy(force_regenerate=True / retry_failed=True)` で前回の ready 3案を `previousSuggestions` として入力ハッシュ外で生成 payload へ渡すようにした。
+- 検証結果（ローカル）: `backend` で `ruff check . ../launcher ../scripts` 成功（ruff 0.16.10）、`python -m pytest` 2,682件成功。frontend は変更なし。
+- 未確認: 稼働での文言の変化の確認。また、プロンプト版を v5 に上げたため、次の再書き出し・最終検査で既存clipのサムネ文言も作り直しになる。

@@ -4,7 +4,7 @@ import os
 
 from app.jobs.thumbnail_copy import (
     build_copy_payload, copy_request, copy_state_path, confirmed_copy_state_path,
-    generate_validated_copy, read_copy_state, write_copy_state,
+    extract_previous_suggestions, generate_validated_copy, read_copy_state, write_copy_state,
 )
 from app.jobs.subtitle_review_preview import subtitle_review_document_lock
 from app.production_choice_capture import best_effort_capture
@@ -44,13 +44,19 @@ def confirmed_thumbnail_copy(review, clip, paths, generator=None, *, retry_faile
     # Keep retries/re-exports of the same confirmed input in the existing suggestion
     # directory. Export IDs can change after a failed publication.
     path = confirmed_copy_state_path(paths, review.job_id, clip.id, content_hash)
+    previous_suggestions: list[dict[str, str]] = []
     with subtitle_review_document_lock(paths.job_outputs(review.job_id)):
         state = read_copy_state(path)
-        generate = force_regenerate or state.get("contentHash") != content_hash or (retry_failed and state.get("state") != "ready")
+        same_input = state.get("contentHash") == content_hash
+        generate = force_regenerate or not same_input or (retry_failed and state.get("state") != "ready")
         if generate:
+            if same_input and (force_regenerate or retry_failed):
+                previous_suggestions = extract_previous_suggestions(state)
             state = {"state": "generating", "contentHash": content_hash, "payload": payload, "clipId": clip.id,
                      "promptVersion": THUMBNAIL_COPY_PROMPT_VERSION, "suggestions": [], "recommendedId": None,
                      "requestId": content_hash, "error": None}
+            if previous_suggestions:
+                state["previousSuggestions"] = previous_suggestions
             write_copy_state(path, state)
     if generate:
         attempts = []
@@ -59,7 +65,12 @@ def confirmed_thumbnail_copy(review, clip, paths, generator=None, *, retry_faile
                 storage_root=paths.root, job_id=review.job_id, clip_id=f"thumb_{clip.id}",
                 model=os.environ.get("CODEX_TITLE_HOOK_MODEL", "codex-default"),
             )
-            result = generate_validated_copy(active, payload, attempts=attempts)
+            generation_payload = (
+                {**payload, "previousSuggestions": previous_suggestions}
+                if previous_suggestions
+                else payload
+            )
+            result = generate_validated_copy(active, generation_payload, attempts=attempts)
             state.update(**result, state="ready")
         except Exception as exc:
             error = str(exc) if type(exc) is ValueError or isinstance(exc, ThumbnailCopySubjectError) else (

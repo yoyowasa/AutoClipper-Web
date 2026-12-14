@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.scoring.codex_title_hook_suggestions import CodexTitleHookSuggestionGenerator
 
 
-THUMBNAIL_COPY_PROMPT_VERSION = "thumbnail_copy_v4"
+THUMBNAIL_COPY_PROMPT_VERSION = "thumbnail_copy_v5"
 THUMBNAIL_COPY_MAX_ATTEMPTS = 5
 THUMBNAIL_COPY_PROMPT = f"""プロンプト版: {THUMBNAIL_COPY_PROMPT_VERSION}
 確定済みの通常動画に使う日本語サムネイル文言を3案作成する。
@@ -41,9 +41,10 @@ THUMBNAIL_COPY_PROMPT = f"""プロンプト版: {THUMBNAIL_COPY_PROMPT_VERSION}
 情報ギャップを作ること自体が目的ではない。
 短い強ワードだけで見たくなるなら、無理に疑問形や未完の形にしない。
 
-公開タイトルがある場合、3案ともその主題（対象と中心となる発見）に接続する。
+公開タイトルがある場合、3案ともその主題（対象と中心の出来事・発見）からは外れない。
 同じclipに含まれていても、別の逸話だけを売りにしてタイトルの中心をすり替えない。
-タイトルをそのまま繰り返すのではなく、その発見を補う具体的な技法・対比・意外な一言で見せる。
+公開タイトルにすでに出ている発言・言い回しを、主見出し（upper/lower）の中心にしない。
+タイトルを補う別の発言・場面・反応・対比・具体的な技法で見せる。
 字幕にある数と単位・対象、素材・技法、時代の対比そのものが引きになる場合は、隠すだけの疑問より優先する。
 数字があるだけで優先せず、字幕の「約」「以上」などの意味を保つ。理由・因果は創作しない。
 
@@ -56,13 +57,13 @@ THUMBNAIL_COPY_PROMPT = f"""プロンプト版: {THUMBNAIL_COPY_PROMPT_VERSION}
 
 【話の中心人物】
 動画の話の中心が特定の人物（作品や人物の紹介、ゲスト、本人の自己紹介など）の場合、
-subjectNameにその人物名を入れ、3案すべてで、その人物名をupperかlower（主見出し）に入れる。
-headingだけに入れるのは不可。
-名前は字幕か公開タイトルにある表記をそのまま使う。
-headingには人物名を繰り返さず、その人物を一言で表す補足や話題の切り口を置く（例:「天才芸術家の素顔」）。
-人物名は隠さない。隠して引き込むのは、その人物の何が意外か・何が起きたかの部分にする。
-例: upper「イヴ・クライン」、lower「青が好きすぎて顔料開発!?」。
-別案: upper「イヴ・クラインは」、lower「全員正装で来い!?」。
+subjectNameにその人物名を入れる。名前は字幕か公開タイトルにある表記をそのまま使う。
+3案のうち1案以上で、その人物名をupperかlower（主見出し）に入れる。
+他の案では主見出しに人物名を入れなくてよく、headingに入れてもよい。3案すべてを人物名で始めない。
+人物名を主見出しに入れる案ではheadingに人物名を繰り返さず、話題の切り口や補足を置く（例:「天才芸術家の素顔」）。
+人物名を隠してクイズにしない。引き込むのは、何が意外か・何が起きたかの部分にする。
+例（人物名を入れる案）: upper「イヴ・クライン」、lower「青が好きすぎて顔料開発!?」。
+別案（人物名を入れない案）: heading「イヴ・クラインの展示」、upper「全員正装で来い!?」、lower「中身は空っぽの部屋」。
 話の中心が特定の人物でない場合は、subjectNameを空文字にし、人物名は必須ではない。
 
 【3案の作り分け】
@@ -70,10 +71,20 @@ headingには人物名を繰り返さず、その人物を一言で表す補足�
 「忠実な案」「興味を引く案」「簡潔な案」という役割分担はしない。
 忠実さと簡潔さは全案で満たし、そのうえで訴求を変える。
 
+3案は、主見出しの軸にする字幕の発言・場面をそれぞれ別にする。
+同じ発言の引用や言い換えを、2案以上の主見出しの中心にしない。
+headingも3案で切り口を変え、同じ場面説明を言い換えて並べない。
+素材が短く使える発言が少ない場合も、見せ方（引用・状況の要約・対比・反応）を変える。
 情報ギャップ、意外性・対比、強い言葉、発言・リアクション、
 知りたいことへの答えなどから、素材に合う切り口を選ぶ。
 型を固定で割り当てず、着眼点や見せ方の異なる3案を作る。
 idはcopy_1, copy_2, copy_3とする。
+
+【既出案がある場合】
+入力にpreviousSuggestions（前回の3案のheading/upper/lower）がある場合、それらは今回避けるべき既出案である。
+既出案の主見出しの中心にした発言・場面と同じものを、今回の3案の主見出しの中心にしない。
+既出案と同じか、ほぼ同じ文言を返さない。
+素材上どうしても同じ発言しかない場合でも、見せ方（引用・状況の要約・対比・反応）を変える。
 
 【構成】
 各案はheading（小見出し）、upper（主見出し上行）、
@@ -186,12 +197,10 @@ def validate_copy_subject(result: ThumbnailCopyResult, segments: list[dict], pub
         return
     if not name.strip() or not (name in publication_title or any(name in segment["text"] for segment in segments)):
         raise ThumbnailCopySubjectError(f"人物名 {name!r} が字幕・公開タイトルの表記と一致しません。")
-    for item in result.suggestions:
-        if name not in item.upper and name not in item.lower:
-            raise ThumbnailCopySubjectError(
-                f"{item.id} の upper {item.upper!r}・lower {item.lower!r} に人物名 {name!r} がありません。"
-                "3案すべての主見出し上行か下行に必要です。小見出しだけでは不十分です。"
-            )
+    if not any(name in item.upper or name in item.lower for item in result.suggestions):
+        raise ThumbnailCopySubjectError(
+            f"人物名 {name!r} が3案のどの upper・lower にもありません。1案以上の主見出しに入れてください。"
+        )
 
 
 def validate_copy_evidence(result: ThumbnailCopyResult, segments: list[dict]) -> None:
