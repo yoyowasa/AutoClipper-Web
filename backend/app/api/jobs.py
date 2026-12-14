@@ -1898,6 +1898,13 @@ def get_subtitle_review(
         )
     from app.jobs.automatic_review_status import automatic_stop_reasons
     document.automatic_stop_reasons = automatic_stop_reasons(document, output_dir)
+    if (
+        document.subtitle_only_auto
+        and document.state == "awaiting_review"
+        and job.status == "awaiting_subtitle_review"
+        and job.error_code == "final_output_incomplete"
+    ):
+        document.final_inspection_error = job.error_message
     from app.jobs.pending_subtitle_edits import pending_view
     return pending_view(document, paths)
 

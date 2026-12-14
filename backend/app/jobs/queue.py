@@ -1,5 +1,6 @@
 import math
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Protocol
 
 from redis import Redis
@@ -148,6 +149,17 @@ def enqueue_subtitle_review_render(job_id: str, render_revision: int) -> None:
             if concurrent.get_status(refresh=True) in ACTIVE_RETRY_RQ_STATUSES:
                 return
     raise RuntimeError("subtitle render RQ attempt limit exceeded")
+
+
+def schedule_final_inspection_render_retry(job_id: str, render_revision: int, failure_stamp: str) -> None:
+    get_queue().enqueue_in(
+        timedelta(seconds=60),
+        run_subtitle_review_render,
+        job_id,
+        render_revision=render_revision,
+        final_inspection_retry_stamp=failure_stamp,
+        job_timeout=job_media_timeout(job_id) + automatic_thumbnail_copy_timeout(job_id) + final_output_inspection_timeout(job_id),
+    )
 
 
 def subtitle_review_preview_rq_job_id(

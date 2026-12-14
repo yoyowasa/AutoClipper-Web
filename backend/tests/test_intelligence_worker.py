@@ -65,13 +65,14 @@ def test_worker_entrypoints_listen_to_one_queue_each_and_only_media_checks_gpu(m
     config = Settings(_env_file=None, rq_queue_name="media-custom", rq_intelligence_queue_name="analytics-custom",
                       autoclipper_runtime_profile="gpu")
     calls = []
+    scheduler_enabled = []
 
     class CaptureWorker:
         def __init__(self, queues, **kwargs):
             calls.append(queues)
 
-        def work(self):
-            pass
+        def work(self, *, with_scheduler=False):
+            scheduler_enabled.append(with_scheduler)
 
     for module, cls in ((media_worker, "CharacterAssetWorker"), (intelligence_worker, "IntelligenceWorker")):
         monkeypatch.setattr(module, "get_settings", lambda: config)
@@ -84,6 +85,7 @@ def test_worker_entrypoints_listen_to_one_queue_each_and_only_media_checks_gpu(m
     media_worker.main()
     assert len(preflights) == 1
     assert calls == [["analytics-custom"], ["media-custom"]]
+    assert scheduler_enabled == [False, True]
 
 
 def test_application_maintenance_has_a_single_owner_per_domain(monkeypatch):

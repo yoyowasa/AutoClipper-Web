@@ -309,6 +309,7 @@ class SubtitleReviewClip(BaseModel):
 
 
 class SubtitleReviewDocument(BaseModel):
+    final_inspection_error: str | None = Field(default=None, alias="finalInspectionError", exclude_if=lambda v: v is None)
     pending_subtitle_clip_ids: list[str] = Field(default_factory=list, alias="pendingSubtitleClipIds", exclude_if=lambda v: not v)
     render_clip_ids: list[str] | None = Field(default=None, alias="renderClipIds", exclude_if=lambda v: v is None)
     automatic_stop_reasons: list[str] = Field(default_factory=list, alias="automaticStopReasons")

@@ -226,10 +226,21 @@ def inspect_pipeline_outputs(
             document.state = "awaiting_review"
             document.automatic_stop_reasons = [stop_message(r) for r in error.records if r.outcome != "pass"]
             write_subtitle_review(document, subtitle_review_output_path(paths.job_outputs(job.id)))
+        unresolved = [failures(record) for record in error.records if record.outcome != "pass"]
+        transient_only = bool(unresolved) and all(
+            checks and all(
+                check.code == "SEMANTIC_UNVERIFIED"
+                and check.outcome == "unknown"
+                and check.evidence.get("reason") == "transient_bridge_failure"
+                for check in checks
+            )
+            for checks in unresolved
+        )
         raise PipelineExpectedError(
             "final_output_incomplete",
             str(error),
             details={
+                "transientFinalInspectionOnly": transient_only,
                 "finalInspection": [
                     {"clipLabel": r.label, "reason": stop_message(r), "repairCount": sum(bool(a.repair) for a in r.attempts)}
                     for r in error.records

@@ -206,6 +206,7 @@ task-235の対象となる新規autoジョブでは、上記の元の処理版�
 - 合格時のみ `finalInspection`（version, outcome, updatedAt, repairCount, attempts）を任意で保存する。
   attemptsはindex, output_sha256, checks（code/outcome/evidence/second）, repair, repair_result。
   完成clip内秒、固定の理由コード、根拠ID・集計値・ハッシュを使用し、字幕全文・パス・Codexの自由文を含めない。
+- task-269以降の意味検査は `attempts[].checks[].evidence.retryCount` に同じ入力での中継再試行回数を残す。字幕だけ自動（`auto-subtitle-only-v2`）での再書き出しと停止後の再開は [完成検査の契約](FINAL_OUTPUT_INSPECTION_CONTRACT_v1.md#中継の一時障害と書き出しの再開) に従う。
 - 正常・修復後の合格と、使用した局所修復を追跡できる。未完成では新しいExportItemの公開・制作記録作成へ進まない。
 - 実MP4のSHA256、実サムネと公開タイトル／投稿文／サムネ文言のハッシュが一致する場合だけ検査証拠を転記する。
   完成後に値を変えた場合、古い合格を新しい値の証拠にしない。旧完成ジョブの状態は変更しない。

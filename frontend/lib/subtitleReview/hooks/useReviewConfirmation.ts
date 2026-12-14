@@ -196,7 +196,7 @@ export function useReviewConfirmation(context: SubtitleReviewContext) {
       setError("未保存のタイトル、投稿情報、フック、または字幕があります。先に保存してください。");
       return;
     }
-    if (!allPreviewsReady) {
+    if (!allPreviewsReady && !review.finalInspectionError) {
       setError("全clipの完成表示プレビューが揃ってからレンダリングしてください。");
       return;
     }
