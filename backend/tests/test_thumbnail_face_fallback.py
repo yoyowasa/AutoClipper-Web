@@ -106,7 +106,7 @@ def test_recommendation_uses_content_time_only_among_eligible_frames():
 
 def test_dedicated_thumbnail_copy_keeps_the_automatically_selected_subject():
     from app.scoring.thumbnail_copy import THUMBNAIL_COPY_PROMPT, THUMBNAIL_COPY_PROMPT_VERSION
-    assert THUMBNAIL_COPY_PROMPT_VERSION == "thumbnail_copy_v4"
+    assert THUMBNAIL_COPY_PROMPT_VERSION == "thumbnail_copy_v5"
     assert "別の逸話だけを売りにしてタイトルの中心をすり替えない" in THUMBNAIL_COPY_PROMPT
     assert "字幕にある数と単位・対象、素材・技法、時代の対比" in THUMBNAIL_COPY_PROMPT
     assert "数字があるだけで優先せず" in THUMBNAIL_COPY_PROMPT

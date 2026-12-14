@@ -9,9 +9,16 @@ from test_thumbnail_copy import seed
 from test_thumbnail_text_styles import real_test_renderer
 from app.candidates.merge_boundaries import Candidate
 from app.candidates.select_candidates import CandidateSelection
+from app.jobs.automatic_thumbnail_copy import confirmed_thumbnail_copy
 from app.jobs.automation import AUTOMATION_POLICY_SETTING, HUMAN_SUBTITLE_REVIEW_POLICY
 from app.jobs.subtitle_review import write_subtitle_review
-from app.jobs.thumbnail_copy import build_copy_input, copy_state_path, read_copy_state, queue_copy_generation
+from app.jobs.thumbnail_copy import (
+    build_copy_input,
+    confirmed_copy_state_path,
+    copy_state_path,
+    queue_copy_generation,
+    read_copy_state,
+)
 from app.jobs.thumbnails import generate_export_thumbnails, read_export_metadata
 from app.models import ExportItem, Job
 from app.production_records import record_completed_productions
@@ -279,3 +286,55 @@ def test_confirmed_numeric_rejection_retries_and_saves_only_valid_copy(client, m
         if outcome == "accumulated":
             assert [item["lower"] for item in state["suggestions"]] == ["百均へ走る", "その理由は？"]
             assert metadata["thumbnail_line2"] == "その理由は？"
+
+
+def test_confirmed_force_regenerate_and_retry_pass_previous_suggestions_without_changing_hash(client, monkeypatch):  # noqa: F811
+    case = prepare(client, monkeypatch)
+    clip = case.review.clips[0]
+    calls = []
+
+    def generate(payload, images):
+        calls.append(payload)
+        if len(calls) == 2:
+            raise RuntimeError("bridge temporary error")
+        result = result_for(payload)
+        prefix = "初回" if len(calls) == 1 else "再生成"
+        for label, item in zip(("甲", "乙", "丙"), result.suggestions, strict=True):
+            item.heading = f"{prefix}見出し{label}"
+            item.upper = "イヴ・クライン" if label == "甲" else f"{prefix}上行{label}"
+            item.lower = f"{prefix}下行{label}"
+        return result
+
+    generator = SimpleNamespace(generate=generate)
+    first_state, first_payload, first_hash = confirmed_thumbnail_copy(case.review, clip, case.storage, generator=generator)
+    assert first_state["state"] == "ready"
+    assert "previousSuggestions" not in calls[0]
+    expected_previous = [
+        {"heading": item["heading"], "upper": item["upper"], "lower": item["lower"]}
+        for item in first_state["suggestions"]
+    ]
+
+    failed_state, second_payload, second_hash = confirmed_thumbnail_copy(
+        case.review, clip, case.storage, generator=generator, force_regenerate=True
+    )
+    assert failed_state["state"] == "failed"
+    assert second_hash == first_hash
+    assert second_payload == first_payload
+    assert "previousSuggestions" not in second_payload
+    assert calls[1]["previousSuggestions"] == expected_previous
+    path = confirmed_copy_state_path(case.storage, case.review.job_id, clip.id, first_hash)
+    persisted_failed = read_copy_state(path)
+    assert "previousSuggestions" not in persisted_failed["payload"]
+    assert persisted_failed["previousSuggestions"] == expected_previous
+
+    retried_state, third_payload, third_hash = confirmed_thumbnail_copy(
+        case.review, clip, case.storage, generator=generator, retry_failed=True
+    )
+    assert retried_state["state"] == "ready"
+    assert third_hash == first_hash
+    assert third_payload == first_payload
+    assert "previousSuggestions" not in third_payload
+    assert calls[2]["previousSuggestions"] == expected_previous
+    persisted_retried = read_copy_state(path)
+    assert "previousSuggestions" not in persisted_retried["payload"]
+    assert persisted_retried["previousSuggestions"] == expected_previous
