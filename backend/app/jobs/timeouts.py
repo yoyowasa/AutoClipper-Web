@@ -101,6 +101,7 @@ def automatic_thumbnail_copy_timeout(job_id: str) -> int:
 
 def final_output_inspection_timeout(job_id: str) -> int:
     """Reserve scans for three passes, two renders, and one content regeneration."""
+    from app.inspection.content import SEMANTIC_RETRY_DELAYS
     from app.inspection.models import MAX_REPAIRS, SEMANTIC_TIMEOUT_SECONDS
     path = get_storage_paths().job_outputs(job_id) / "subtitle_review.json"
     if path.is_file():
@@ -126,6 +127,7 @@ def final_output_inspection_timeout(job_id: str) -> int:
     # Each pass decodes output/source and two subtitle rasters. Regeneration is
     # permitted once and uses the existing bounded title/copy retry policies.
     local_factor = MAX_REPAIRS * 6 + (MAX_REPAIRS + 1) * 4
-    waits = (MAX_REPAIRS + 1) * (SEMANTIC_TIMEOUT_SECONDS + 15) + (
+    semantic_wait = (1 + len(SEMANTIC_RETRY_DELAYS)) * (SEMANTIC_TIMEOUT_SECONDS + 15) + sum(SEMANTIC_RETRY_DELAYS)
+    waits = (MAX_REPAIRS + 1) * semantic_wait + (
         2 + THUMBNAIL_COPY_MAX_ATTEMPTS) * DEFAULT_CODEX_RESPONSE_TIMEOUT_SECONDS
     return media_timeout(duration, minimum=300, factor=local_factor) + math.ceil(count * waits) if count else 0

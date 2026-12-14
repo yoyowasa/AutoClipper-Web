@@ -200,3 +200,118 @@ def test_failed_targeted_rerender_keeps_all_previously_published_media_and_recor
     assert all(p.read_bytes() == data for p, data in before.items())
     record = InspectionRecord.model_validate_json(paths.final_output_inspection(job_id, first).read_text(encoding="utf-8"))
     assert record.outcome == "incomplete"
+
+
+@pytest.mark.parametrize("bridge_code,failures_before_success,expected_calls,expected_status", [
+    ("codex_title_hook_codex_timeout", 1, 2, "completed"),
+    ("codex_title_hook_bridge_request_exception", 1, 2, "completed"),
+    ("codex_title_hook_bridge_unavailable", 3, 3, "awaiting_subtitle_review"),
+    ("codex_title_hook_output_invalid", 3, 1, "awaiting_subtitle_review"),
+    (None, 0, 1, "awaiting_subtitle_review"),
+])
+def test_semantic_bridge_retry_controls_publication(
+    prepared, monkeypatch, bridge_code, failures_before_success, expected_calls, expected_status,
+):
+    from app.inspection import content
+    from app.jobs import queue
+    from app.scoring.codex_title_hook_suggestions import CodexTitleHookSuggestionError
+
+    client, paths, factory, job_id, first, _other, revision, deps, _calls = prepared
+    requests, delays, scheduled = [], [], []
+    monkeypatch.setattr(content, "sleep", delays.append)
+    monkeypatch.setattr(content, "contact_sheet", lambda _path, _samples, target: target)
+    monkeypatch.setattr(queue, "get_queue", lambda: type("Queue", (), {
+        "enqueue_in": staticmethod(lambda *args, **kwargs: scheduled.append((args, kwargs))),
+    })())
+    for name in ("job_media_timeout", "automatic_thumbnail_copy_timeout", "final_output_inspection_timeout"):
+        monkeypatch.setattr(queue, name, lambda _job_id: 300)
+
+    class Reviewer:
+        def generate(self, payload, frames):
+            requests.append((payload, frames))
+            if len(requests) <= failures_before_success:
+                raise CodexTitleHookSuggestionError(bridge_code, "private bridge error")
+            return content.ContentReview.model_validate({
+                "findings": [
+                    {"kind": kind, "outcome": "pass" if bridge_code else "fail",
+                     "reason": "supported" if bridge_code else "contradicts",
+                     "evidence_ids": [payload["subtitles"][0]["id"], "output-0"]}
+                    for kind in ("content", "thumbnail")
+                ],
+            })
+
+    def inspect(export, candidate, **kw):
+        if candidate.id != first:
+            return file_hash(export.video_path), [Check(code="DURATION_MISMATCH", outcome="pass")]
+        result = content.inspect_content(
+            export.video_path, candidate, **{key: kw[key] for key in ("source", "segments", "paths", "job_id")},
+            thumbnail=Path(export.video_path).with_suffix(".jpg"),
+            metadata={}, directory=paths.job_outputs(job_id), selector=Reviewer(),
+        )
+        return file_hash(export.video_path), result
+
+    # Preserve human publication choices so a mismatch follows the existing stop path.
+    review_path = subtitle_review_output_path(paths.job_outputs(job_id))
+    review = load_subtitle_review(review_path)
+    review.clips[0].manual_decision_fields = ["publication_title"]
+    write_subtitle_review(review, review_path)
+    assert execute(prepared, inspect)[-1] == expected_status
+    assert len(requests) == expected_calls and all(req == requests[0] for req in requests)
+    assert delays == [2, 5][:expected_calls - 1]
+    record = InspectionRecord.model_validate_json(paths.final_output_inspection(job_id, first).read_bytes())
+    assert record.attempts[-1].checks[0].evidence["retryCount"] == expected_calls - 1
+    assert record.outcome == ("pass" if expected_status == "completed" else "incomplete")
+
+    if bridge_code == "codex_title_hook_bridge_unavailable":
+        assert len(scheduled) == 1
+        args, kwargs = scheduled[0]
+        assert args[0].total_seconds() == 60
+        assert args[1:] == (runner.run_subtitle_review_render, job_id)
+        assert kwargs["job_timeout"] == 900
+        with factory() as db:
+            assert kwargs["final_inspection_retry_stamp"] == db.get(Job, job_id).updated_at.isoformat()
+        requests.clear()
+        delayed_deps = replace(deps, final_output_inspector=partial(inspect_final_outputs, inspector=inspect))
+        retry_args = {key: kwargs[key] for key in ("final_inspection_retry_stamp", "render_revision")}
+        assert retry_args["render_revision"] == revision
+        live_review = load_subtitle_review(review_path)
+        assert live_review.state == "awaiting_review"
+        assert [(c.confirmed, c.automatic_decision_state) for c in live_review.clips] == [(True, "ready")] * 2
+        assert runner.run_subtitle_review_render(
+            job_id, **retry_args, paths=paths, session_factory=factory, dependencies=delayed_deps,
+        )[-1] == "awaiting_subtitle_review"
+        assert len(requests) == 3 and len(scheduled) == 1
+        assert runner.run_subtitle_review_render(
+            job_id, **retry_args, paths=paths, session_factory=factory, dependencies=delayed_deps,
+        ) == []
+    else:
+        assert scheduled == []
+
+    if expected_status != "completed":
+        assert "通常1" in client.get(f"/api/jobs/{job_id}/subtitle-review").json()["finalInspectionError"]
+
+        # The encoder fixture does not create review preview files. Keep the
+        # finalize API's actual readiness check using a ready preview snapshot.
+        from app.api import jobs
+        from app.main import app
+
+        def ready_previews(*, document, **kwargs):
+            for clip in document.clips:
+                clip.preview_state = "ready"
+            return document, []
+
+        enqueued = []
+        monkeypatch.setattr(jobs, "_refresh_subtitle_review_previews_unlocked", ready_previews)
+        monkeypatch.setitem(app.dependency_overrides, queue.get_enqueue_render_job, lambda: lambda *args: enqueued.append(args))
+        # The fixture's synthetic second clip has no preview inputs, so the
+        # preceding GET may unconfirm it while refreshing the review.
+        from app.jobs.subtitle_review import confirm_review_clip
+
+        restored = load_subtitle_review(review_path)
+        for clip in restored.clips:
+            confirm_review_clip(restored, clip.id)
+        write_subtitle_review(restored, review_path)
+        response = client.post(f"/api/jobs/{job_id}/subtitle-review/finalize")
+        assert response.status_code == 202, response.json()
+        assert enqueued == [(job_id, revision)]
+        assert "finalInspectionError" not in client.get(f"/api/jobs/{job_id}/subtitle-review").json()

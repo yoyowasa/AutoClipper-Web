@@ -564,6 +564,7 @@ export type SubtitleReviewClip = {
 };
 
 export type SubtitleReviewDocument = {
+  finalInspectionError?: string;
   characterPresetName?: string | null;
   renderClipIds?: string[] | null;
   subtitleOnlyAuto?: boolean;

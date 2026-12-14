@@ -3649,6 +3649,7 @@ def run_subtitle_review_render(
     job_id: str,
     *,
     render_revision: int,
+    final_inspection_retry_stamp: str | None = None,
     session_factory: SessionFactory = SessionLocal,
     paths: StoragePaths | None = None,
     dependencies: AutoClipperPipelineDependencies | None = None,
@@ -3683,6 +3684,31 @@ def run_subtitle_review_render(
         rerender_publication_marker_created = False
         framing_repair: dict | None = None
         post_render_gate: QualityGateDecision | None = None
+
+        if final_inspection_retry_stamp is not None:
+            with subtitle_review_document_lock(job_dir):
+                db.refresh(job)
+                if (
+                    job.status != "awaiting_subtitle_review"
+                    or job.error_code != "final_output_incomplete"
+                    or job.updated_at.isoformat() != final_inspection_retry_stamp
+                    or not is_subtitle_only_auto(job.settings_json or {})
+                    or not review_path.is_file()
+                ):
+                    return visited_statuses
+                document = load_subtitle_review(review_path)
+                if (
+                    document.state != "awaiting_review"
+                    or document.render_revision != render_revision
+                    or not document.clips
+                    or not all(c.confirmed and c.automatic_decision_state == "ready" for c in document.clips)
+                ):
+                    return visited_statuses
+                # The normal render below rechecks the content gate and full final inspection.
+                document = queue_review_render(document)
+                write_subtitle_review(document, review_path)
+                write_subtitle_review_summary(document, subtitle_review_summary_path(job_dir))
+                _set_status(db, job, "rendering_normal_clips")
 
         try:
             review_document = load_subtitle_review(review_path)
@@ -4133,6 +4159,20 @@ def run_subtitle_review_render(
                     visited_statuses.append("awaiting_subtitle_review")
                 else:
                     _fail_job(db, job_id, exc.code, exc.message, details=exc.details)
+            if (
+                final_inspection_retry_stamp is None
+                and exc.code == "final_output_incomplete"
+                and (exc.details or {}).get("transientFinalInspectionOnly") is True
+                and is_subtitle_only_auto(settings)
+                and job.error_code == "final_output_incomplete"
+            ):
+                from app.jobs.queue import schedule_final_inspection_render_retry
+
+                try:
+                    schedule_final_inspection_render_retry(job.id, render_revision, job.updated_at.isoformat())
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning("完成検査の再書き出しを予約できませんでした。")
         except Exception as exc:
             if is_rerender and review_document is not None:
                 rollback_succeeded = True

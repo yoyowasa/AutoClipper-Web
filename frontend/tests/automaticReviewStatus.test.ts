@@ -206,3 +206,13 @@ async function verifyMissingSuggestion() {
 void verifyPolling().then(verifySingleFlight).then(verifyMissingSuggestion).then(() =>
   console.log("Automatic review: status, single-flight polling and missing-suggestion checks passed")
 );
+
+
+const inspectionStopped = { ...awaitingRender, finalInspectionError: "ショート5：Codexによる内容検査を完了できません。" };
+const inspectionStoppedMarkup = renderToStaticMarkup(React.createElement(SubtitleReviewScreen, {
+  model: model(inspectionStopped)
+}));
+assert.match(inspectionStoppedMarkup, /ショート5：Codexによる内容検査を完了できません。/);
+assert.match(inspectionStoppedMarkup, /<button[^>]*>書き出しをやり直す<\/button>/);
+assert.doesNotMatch(inspectionStoppedMarkup, /書き出し準備中/);
+assert.ok(reviewNeedsPolling(inspectionStopped), "the screen can follow a delayed retry");

@@ -69,7 +69,7 @@ def main() -> None:
             check=True,
         )
     worker = CharacterAssetWorker([settings.rq_queue_name], connection=get_redis_connection())
-    worker.work()
+    worker.work(with_scheduler=True)
 
 
 if __name__ == "__main__":
