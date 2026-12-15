@@ -2,24 +2,38 @@
 
 import { canEditManualFraming } from "../manualFraming";
 import { segmentDraftKey } from "../sharedSegments";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { contentDraftForClip, isClipContentDirty } from "../drafts";
 import { remapDraftEvidence } from "../draftEvidence";
-import { readReviewDraft, reviewDraftFingerprint, writeReviewDraft, archiveReviewDraft } from "../draftStorage";
+import { readReviewDraft, reviewDraftFingerprint, writeReviewDraft, archiveReviewDraft, createReviewDraftWriteQueue } from "../draftStorage";
 import { restoreContentDraft, synchronizeContentDraft } from "../contentDraftSync";
 import type { SubtitleReviewState } from "./useSubtitleReviewState";
 
 export function usePersistedReviewDrafts(state: SubtitleReviewState) {
   const { jobId, review, drafts, dirtySegmentIds, clipContentDrafts, shortFramingDrafts,
-    setDrafts, setDirtySegmentIds, setClipContentDrafts, setShortFramingDrafts, locallyUpdatedReviewRef, setError } = state;
+    setDrafts, setDirtySegmentIds, setClipContentDrafts, setShortFramingDrafts, locallyUpdatedReviewRef, discardPendingReviewDraftsRef, setError } = state;
   const fingerprints = useRef<Record<string, string>>({});
   const activeJob = useRef("");
   const restoring = useRef(false);
-  useEffect(() => {
+  const queue = useRef<ReturnType<typeof createReviewDraftWriteQueue> | null>(null);
+  useLayoutEffect(() => {
+    const current = createReviewDraftWriteQueue(window);
+    queue.current = current;
+    discardPendingReviewDraftsRef.current = current.cancel;
+    return () => {
+      discardPendingReviewDraftsRef.current = null;
+      current.close();
+    };
+  }, [jobId, discardPendingReviewDraftsRef]);
+
+  useLayoutEffect(() => {
     if (!review || review.jobId !== jobId) return;
     if (activeJob.current !== jobId) { activeJob.current = jobId; fingerprints.current = {}; }
     const ownedUpdate = locallyUpdatedReviewRef.current === review;
     locallyUpdatedReviewRef.current = null;
+    // Incoming server changes may read storage before the idle timer expires.
+    // An acknowledged local mutation instead supplies the new snapshot itself.
+    if (ownedUpdate) queue.current?.cancel(); else queue.current?.flush();
     const restoredSegments: Record<string, string> = {};
     const resetIds = new Set<string>();
     for (const clip of review.clips) {
@@ -78,20 +92,23 @@ export function usePersistedReviewDrafts(state: SubtitleReviewState) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobId, review, locallyUpdatedReviewRef, setClipContentDrafts, setShortFramingDrafts, setDrafts, setDirtySegmentIds, setError]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    queue.current?.cancel();
     if (!review || review.jobId !== jobId || review.state !== "awaiting_review" && !review.subtitleOnlyAuto) return;
     if (restoring.current) { restoring.current = false; return; }
-    for (const clip of review.clips) {
-      const segments = Object.fromEntries(clip.segmentIds.filter(id => dirtySegmentIds.has(segmentDraftKey(clip, id)))
-        .map(id => [id, drafts[segmentDraftKey(clip, id)] ?? ""]));
-      const draft = clipContentDrafts[clip.id] ?? contentDraftForClip(clip);
-      const content = review.subtitleOnlyAuto && clip.confirmed && draft._editedFields !== undefined
-        ? synchronizeContentDraft(remapDraftEvidence(draft, review, clip), contentDraftForClip(clip)) : draft;
-      const framing = shortFramingDrafts[clip.id] ?? null;
-      const dirty = isClipContentDirty(clip, clipContentDrafts) || Boolean(framing) || Object.keys(segments).length > 0;
-      writeReviewDraft(jobId, clip.id, dirty ? {
-        version: 1, fingerprint: reviewDraftFingerprint(review, clip), content, baseContent: contentDraftForClip(clip), framing, segments
-      } : null);
-    }
+    queue.current?.schedule(() => {
+      for (const clip of review.clips) {
+        const segments = Object.fromEntries(clip.segmentIds.filter(id => dirtySegmentIds.has(segmentDraftKey(clip, id)))
+          .map(id => [id, drafts[segmentDraftKey(clip, id)] ?? ""]));
+        const draft = clipContentDrafts[clip.id] ?? contentDraftForClip(clip);
+        const content = review.subtitleOnlyAuto && clip.confirmed && draft._editedFields !== undefined
+          ? synchronizeContentDraft(remapDraftEvidence(draft, review, clip), contentDraftForClip(clip)) : draft;
+        const framing = shortFramingDrafts[clip.id] ?? null;
+        const dirty = isClipContentDirty(clip, clipContentDrafts) || Boolean(framing) || Object.keys(segments).length > 0;
+        writeReviewDraft(jobId, clip.id, dirty ? {
+          version: 1, fingerprint: reviewDraftFingerprint(review, clip), content, baseContent: contentDraftForClip(clip), framing, segments
+        } : null);
+      }
+    });
   }, [jobId, review, drafts, dirtySegmentIds, clipContentDrafts, shortFramingDrafts]);
 }

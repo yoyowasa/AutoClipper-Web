@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useLayoutEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { canReplaceSubtitleColors, commitSpeakerColorSlot, hasSpeakerColor, loadSpeakerColorSlots, paintSubtitles,
   replaceSubtitleColors, SPEAKER_COLOR_KEYS, speakerColorOf, speakerColorsText, subtitlesBetween, type SpeakerColor,
   type SpeakerColorSlots } from "../../lib/subtitleReview/speakerColors";
@@ -13,6 +13,7 @@ import { SubtitleBulkCorrection } from "../SubtitleBulkCorrection";
 import { formatTime, clipLabel, clamp } from "../../lib/subtitleReview/display";
 import type { SubtitleReviewViewContext } from "../../lib/subtitleReview/hooks/context";
 import { ReviewClipActions } from "./ReviewActions";
+import type { SubtitleReviewSegment } from "../../lib/types";
 import { longEditedSubtitleWarning } from "../../lib/subtitleTiming";
 
 function colorStorage() {
@@ -102,27 +103,57 @@ function SubtitleSegments({ context, showStyleControls = true }: Props) {
     subtitleListRef,
     dirtySegmentIds,
     activeSegmentId,
-    segmentRowRefs,
     seekToSubtitle,
     isPlaying,
-    updateDraft,
     setSegmentCursor,
     segmentCursor,
     absolutePlaybackTime,
-    saveSubtitleStructure,
     styledSegmentId,
-    setWorkspaceTab,
-    setStyledSegmentId,
-    setSelectedTextStyleTarget,
     selectedClipContentDraft
   } = context;
+  const clipId = selectedClip?.id;
+  const confirmedBulkClip = Boolean(review.subtitleOnlyAuto && selectedClip?.confirmed);
+  const bulkSegments = useMemo(() => clipId ? bulkEditableSegments(review, clipId) : [], [review, clipId]);
+  const structureSegments = useMemo(() => {
+    const editableIds = new Set(review.clips.filter(clip =>
+      clip.id === clipId || (!confirmedBulkClip && !clip.confirmed)).map(clip => clip.id));
+    return selectedSegments.map(segment => ({ ...segment,
+      affectedClipIds: segment.affectedClipIds.filter(id => editableIds.has(id)),
+    }));
+  }, [selectedSegments, review.clips, clipId, confirmedBulkClip]);
+  const orderedRows = useMemo(() => selectedSegments.map((segment, index) => ({
+    segment, index, notice: clipId ? sharedSubtitleNotice(review, [segment], clipId) : "",
+  })).sort((left, right) => left.segment.start - right.segment.start), [selectedSegments, review, clipId]);
+
+  // Row events use the latest committed context without invalidating sibling rows.
+  const committed = useRef(context);
+  useLayoutEffect(() => { committed.current = context; }, [context]);
+  const handlers = useMemo(() => ({
+    registerRow: (id: string, element: HTMLDivElement | null) => {
+      committed.current.segmentRowRefs.current[id] = element;
+    },
+    seekToSubtitle: (start: number) => committed.current.seekToSubtitle(start),
+    updateDraft: (id: string, text: string) => committed.current.updateDraft(id, text),
+    saveSubtitleStructure: async (request: Parameters<SubtitleReviewViewContext["saveSubtitleStructure"]>[0]) => {
+      await committed.current.saveSubtitleStructure(request);
+    },
+    paintRow: (segment: SubtitleReviewSegment, color: SpeakerColor, range: boolean) => {
+      const { selectedClip, selectedSegments, selectedClipContentDraft, updateClipContentDraft } = committed.current;
+      if (!selectedClip || !selectedClipContentDraft) return;
+      const targets = range ? subtitlesBetween(selectedSegments, colorAnchorRef.current, segment.id) : [segment];
+      updateClipContentDraft(selectedClip.id, { subtitleStyles: paintSubtitles(
+        selectedClipContentDraft.subtitleStyles, targets, color, !range) });
+      colorAnchorRef.current = segment.id;
+    },
+    editStyle: (segment: SubtitleReviewSegment) => {
+      const current = committed.current;
+      current.setWorkspaceTab("style");
+      current.setStyledSegmentId(segment.id);
+      current.setSelectedTextStyleTarget("subtitle");
+      current.seekToSubtitle(segment.start);
+    },
+  }), []);
   if (!selectedClip) return null;
-  const confirmedBulkClip = review.subtitleOnlyAuto && selectedClip.confirmed;
-  const bulkSegments = bulkEditableSegments(review, selectedClip.id);
-  const structureSegments = selectedSegments.map(segment => ({ ...segment,
-    affectedClipIds: segment.affectedClipIds.filter(id => review?.clips.some(clip =>
-      clip.id === id && (review.subtitleOnlyAuto && selectedClip.confirmed ? clip.id === selectedClip.id : !clip.confirmed || clip.id === selectedClip.id)))
-  }));
   const insertionNotice = pausedSubtitleDraft?.clipId === selectedClip.id ? sharedSubtitleNotice(review, [{
     affectedClipIds: review.clips.filter(clip => clip.start < pausedSubtitleDraft.end && clip.end > pausedSubtitleDraft.start).map(clip => clip.id)
   }], selectedClip.id) : "";
@@ -271,156 +302,32 @@ function SubtitleSegments({ context, showStyleControls = true }: Props) {
                   ref={subtitleListRef}
                 >
                   {selectedSegments.length > 0 ? (
-                    selectedSegments
-                      .map((segment, segmentIndex) => ({ segment, segmentIndex }))
-                      .sort((left, right) => left.segment.start - right.segment.start)
-                      .map(({ segment, segmentIndex }) => {
-                      const isDirty = dirtySegmentIds.has(segment.id);
+                    orderedRows.map(({ segment, index, notice }) => {
+                      const next = selectedSegments[index + 1];
                       const isActive = activeSegmentId === segment.id;
-                      const relativeStart = clamp(
-                        Math.max(
-                          segment.start - selectedClip.start + hookSceneDuration,
-                          hookSuppressionEnd
-                        ),
-                        0,
-                        clipDuration
-                      );
                       return (
-                        <div
-                          className={`border-b px-3 py-3 ${
-                            isActive
-                              ? "border-sky-300 bg-sky-50 shadow-[inset_4px_0_0_#0369a1]"
-                              : "border-neutral-200 bg-white"
-                          }`}
-                          key={captionRowKey(selectedClip.id, segment)}
-                          ref={(element) => {
-                            segmentRowRefs.current[segment.id] = element;
-                          }}
-                        >
-                          <div className="mb-2 flex items-center justify-between gap-3">
-                            <button
-                              className={`text-left text-sm font-semibold ${
-                                isActive ? "text-sky-800" : "text-sky-700"
-                              }`}
-                              type="button"
-                              onClick={() => seekToSubtitle(segment.start)}
-                            >
-                              {formatTime(relativeStart)} へ移動
-                            </button>
-                            <div className="flex flex-wrap justify-end gap-1 text-[11px]">
-                              {isActive ? (
-                                <span className="bg-sky-700 px-2 py-1 font-medium text-white">
-                                  {isPlaying ? "再生中" : "現在位置"}
-                                </span>
-                              ) : null}
-                              {segment.repaired ? (
-                                <span className="rounded bg-cyan-950 px-2 py-0.5 text-xs text-cyan-200"
-                                  title={segment.repairWindows?.map((window) =>
-                                    `読み直した元動画の区間: ${formatTime(window.start)}〜${formatTime(window.end)}`).join("\n")}>
-                                  補修
-                                </span>
-                              ) : null}
-                              {segment.edited ? (
-                                <span className="bg-sky-100 px-2 py-1 font-medium text-sky-800">
-                                  修正済み
-                                </span>
-                              ) : null}
-                              {sharedSubtitleNotice(review, [segment], selectedClip.id) ? (
-                                <span className="bg-violet-100 px-2 py-1 font-medium text-violet-800">
-                                  {sharedSubtitleNotice(review, [segment], selectedClip.id)}
-                                </span>
-                              ) : null}
-                              {isDirty ? (
-                                <span className="bg-amber-100 px-2 py-1 font-medium text-amber-800">
-                                  未保存
-                                </span>
-                              ) : null}
-                            </div>
-                          </div>
-                          <textarea
-                            className={`min-h-20 w-full resize-y border px-3 py-2 text-sm leading-6 outline-none ${
-                              isDirty
-                                ? "border-amber-500 bg-amber-50"
-                                : "border-neutral-300 bg-white focus:border-sky-600"
-                            }`}
-                            disabled={!(context.isSubtitleTextEditable ?? isSubtitleEditable)}
-                            data-caption-edit-clip={selectedClip.id}
-                            value={drafts[segment.id] ?? segment.text}
-                            onInput={(event) => {
-                              setCaptionInteraction(current => current + 1);
-                              // Typing over a selection means a direct edit, so drop the bulk-correction prompt.
-                              setBulkCorrectionSelection(null);
-                              // Mirror pre-edit text too, so an older save reply cannot replace an active IME composition.
-                              if ((event.nativeEvent as InputEvent).isComposing) updateDraft(segment.id, event.currentTarget.value);
-                            }}
-                            onChange={(event) => {
-                              if (!(event.nativeEvent as InputEvent).isComposing) updateDraft(segment.id, event.target.value);
-                            }}
-                            aria-label={`字幕 ${formatTime(segment.start)}`}
-                            onSelect={(event) => {
-                              const field = event.currentTarget;
-                              setSegmentCursor({ id: segment.id, offset: Array.from(field.value.slice(0, field.selectionStart)).length });
-                              const source = field.value.slice(field.selectionStart, field.selectionEnd).trim();
-                              if (source && source.length <= 200) {
-                                setCaptionInteraction(current => current + 1);
-                                setBulkCorrectionSelection((current) =>
-                                  current?.segmentId === segment.id && current.source === source ? current
-                                    : { segmentId: segment.id, source, replacement: "" });
-                              }
-                            }}
-                          />
-                          <div data-caption-edit-clip={selectedClip.id}><SubtitleSegmentActions segment={structureSegments[segmentIndex]} previous={structureSegments[segmentIndex - 1]}
-                            next={structureSegments[segmentIndex + 1]}
-                            text={drafts[segment.id] ?? segment.text}
-                            nextText={selectedSegments[segmentIndex + 1] ? drafts[selectedSegments[segmentIndex + 1].id] ?? selectedSegments[segmentIndex + 1].text : ""}
-                            cursor={segmentCursor?.id === segment.id ? segmentCursor.offset : null}
-                            origin={selectedClip.start - hookSceneDuration} playhead={absolutePlaybackTime}
-                            disabled={!isSubtitleEditable} onEdit={async (request) => { await saveSubtitleStructure(request); }} /></div>
-                          {longEditedSubtitleWarning(segment, drafts[segment.id] ?? segment.text) ? (
-                            <p role="status" className="mt-2 text-xs font-medium text-amber-800">
-                              区間が長すぎます。再生して分割してください
-                            </p>
-                          ) : null}
-                          <div className="mt-2 flex items-center justify-between gap-3">
-                            <span className="text-[11px] text-neutral-400">
-                              元動画 {formatTime(segment.start)}
-                            </span>
-                            {isDirty ? (
-                              <span className="text-[11px] font-semibold text-amber-700">
-                                {review.subtitleOnlyAuto && selectedClip.confirmed ? "編集欄を離れると保存します" : "字幕の追加・確定でまとめて反映"}
-                              </span>
-                            ) : null}
-                            {showStyleControls && selectedClipContentDraft ? <span className="flex items-center gap-1" aria-label="字幕の色">
-                              {rowColors.map((color, colorIndex) => {
-                                if (!color) return null;
-                                const pressed = hasSpeakerColor(selectedClipContentDraft.subtitleStyles, segment, color);
-                                return <button type="button" key={colorIndex} disabled={!isSubtitleEditable}
-                                  aria-label={`色${colorIndex + 1}にする`} aria-pressed={pressed}
-                                  title="クリックでこの色（もう一度で戻す）。Shift＋クリックで前に塗った字幕からここまで"
-                                  className={`h-6 w-6 rounded-full border-2 disabled:opacity-50 ${pressed ? "ring-2 ring-sky-600 ring-offset-1" : ""}`}
-                                  style={{ backgroundColor: color.primaryColor ?? "#FFFFFF", borderColor: color.outlineColor ?? "#000000" }}
-                                  onClick={(event) => {
-                                    const targets = event.shiftKey ? subtitlesBetween(selectedSegments, colorAnchorRef.current, segment.id) : [segment];
-                                    context.updateClipContentDraft(selectedClip.id, { subtitleStyles: paintSubtitles(
-                                      selectedClipContentDraft.subtitleStyles, targets, color, !event.shiftKey) });
-                                    colorAnchorRef.current = segment.id;
-                                  }} />;
-                              })}
-                            </span> : null}
-                            {showStyleControls && <button type="button" disabled={!isSubtitleEditable}
-                              className="border border-sky-600 px-2 py-1 text-xs text-sky-800"
-                              aria-pressed={styledSegmentId === segment.id}
-                              onClick={() => {
-                                setWorkspaceTab("style");
-                                setStyledSegmentId(segment.id);
-                                setSelectedTextStyleTarget("subtitle");
-                                seekToSubtitle(segment.start);
-                              }}>
-                              {selectedClipContentDraft?.subtitleStyles.some((s) => s.start === segment.start && s.end === segment.end)
-                                ? "個別書式を編集" : "この字幕の書式"}
-                            </button>}
-                          </div>
-                        </div>
+                        <SubtitleRow key={captionRowKey(selectedClip.id, segment)}
+                          segment={segment} structureSegment={structureSegments[index]}
+                          previous={structureSegments[index - 1]} next={structureSegments[index + 1]}
+                          clipId={selectedClip.id} text={drafts[segment.id] ?? segment.text}
+                          nextText={next ? drafts[next.id] ?? next.text : ""}
+                          cursor={segmentCursor?.id === segment.id ? segmentCursor.offset : null}
+                          origin={selectedClip.start - hookSceneDuration}
+                          playhead={absolutePlaybackTime > segment.start && absolutePlaybackTime < segment.end
+                            ? absolutePlaybackTime : segment.start}
+                          relativeStart={clamp(Math.max(segment.start - selectedClip.start + hookSceneDuration,
+                            hookSuppressionEnd), 0, clipDuration)}
+                          notice={notice} isDirty={dirtySegmentIds.has(segment.id)}
+                          isActive={isActive} isPlaying={isActive && isPlaying}
+                          isSubtitleEditable={isSubtitleEditable}
+                          isSubtitleTextEditable={context.isSubtitleTextEditable ?? isSubtitleEditable}
+                          confirmedBulkClip={confirmedBulkClip} showStyleControls={showStyleControls}
+                          isStyled={styledSegmentId === segment.id}
+                          subtitleStyles={showStyleControls ? selectedClipContentDraft?.subtitleStyles : undefined}
+                          rowColors={rowColors} handlers={handlers}
+                          setCaptionInteraction={setCaptionInteraction}
+                          setBulkCorrectionSelection={setBulkCorrectionSelection} setSegmentCursor={setSegmentCursor}
+                        />
                       );
                     })
                   ) : (
@@ -434,3 +341,176 @@ function SubtitleSegments({ context, showStyleControls = true }: Props) {
                 </div>
   );
 }
+
+type SubtitleRowProps = Pick<SubtitleReviewViewContext, "isSubtitleEditable" |
+  "setBulkCorrectionSelection" | "setSegmentCursor"> & {
+  segment: SubtitleReviewSegment;
+  structureSegment: SubtitleReviewSegment;
+  previous?: SubtitleReviewSegment;
+  next?: SubtitleReviewSegment;
+  clipId: string;
+  text: string;
+  nextText: string;
+  cursor: number | null;
+  origin: number;
+  playhead: number;
+  relativeStart: number;
+  notice: string;
+  isDirty: boolean;
+  isActive: boolean;
+  isPlaying: boolean;
+  isSubtitleTextEditable: boolean;
+  confirmedBulkClip: boolean;
+  showStyleControls: boolean;
+  isStyled: boolean;
+  subtitleStyles?: NonNullable<SubtitleReviewViewContext["selectedClipContentDraft"]>["subtitleStyles"];
+  rowColors: SpeakerColorSlots;
+  setCaptionInteraction: React.Dispatch<React.SetStateAction<number>>;
+  handlers: {
+    registerRow: (id: string, element: HTMLDivElement | null) => void;
+    seekToSubtitle: SubtitleReviewViewContext["seekToSubtitle"];
+    updateDraft: SubtitleReviewViewContext["updateDraft"];
+    saveSubtitleStructure: (request: Parameters<SubtitleReviewViewContext["saveSubtitleStructure"]>[0]) => Promise<void>;
+    paintRow: (segment: SubtitleReviewSegment, color: SpeakerColor, range: boolean) => void;
+    editStyle: (segment: SubtitleReviewSegment) => void;
+  };
+};
+
+const SubtitleRow = memo(function SubtitleRow({
+  segment, structureSegment, previous, next, clipId, text, nextText, cursor, origin, playhead, relativeStart,
+  notice, isDirty, isActive, isPlaying, isSubtitleEditable, isSubtitleTextEditable, confirmedBulkClip,
+  showStyleControls, isStyled, subtitleStyles, rowColors, handlers, setCaptionInteraction,
+  setBulkCorrectionSelection, setSegmentCursor,
+}: SubtitleRowProps) {
+  const { seekToSubtitle, updateDraft, saveSubtitleStructure, paintRow, editStyle } = handlers;
+  return (
+    <div
+      className={`border-b px-3 py-3 ${
+        isActive
+          ? "border-sky-300 bg-sky-50 shadow-[inset_4px_0_0_#0369a1]"
+          : "border-neutral-200 bg-white"
+      }`}
+      ref={(element) => {
+        handlers.registerRow(segment.id, element);
+      }}
+    >
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <button
+          className={`text-left text-sm font-semibold ${
+            isActive ? "text-sky-800" : "text-sky-700"
+          }`}
+          type="button"
+          onClick={() => seekToSubtitle(segment.start)}
+        >
+          {formatTime(relativeStart)} へ移動
+        </button>
+        <div className="flex flex-wrap justify-end gap-1 text-[11px]">
+          {isActive ? (
+            <span className="bg-sky-700 px-2 py-1 font-medium text-white">
+              {isPlaying ? "再生中" : "現在位置"}
+            </span>
+          ) : null}
+          {segment.repaired ? (
+            <span className="rounded bg-cyan-950 px-2 py-0.5 text-xs text-cyan-200"
+              title={segment.repairWindows?.map((window) =>
+                `読み直した元動画の区間: ${formatTime(window.start)}〜${formatTime(window.end)}`).join("\n")}>
+              補修
+            </span>
+          ) : null}
+          {segment.edited ? (
+            <span className="bg-sky-100 px-2 py-1 font-medium text-sky-800">
+              修正済み
+            </span>
+          ) : null}
+          {notice ? (
+            <span className="bg-violet-100 px-2 py-1 font-medium text-violet-800">
+              {notice}
+            </span>
+          ) : null}
+          {isDirty ? (
+            <span className="bg-amber-100 px-2 py-1 font-medium text-amber-800">
+              未保存
+            </span>
+          ) : null}
+        </div>
+      </div>
+      <textarea
+        className={`min-h-20 w-full resize-y border px-3 py-2 text-sm leading-6 outline-none ${
+          isDirty
+            ? "border-amber-500 bg-amber-50"
+            : "border-neutral-300 bg-white focus:border-sky-600"
+        }`}
+        disabled={!isSubtitleTextEditable}
+        data-caption-edit-clip={clipId}
+        value={text}
+        onInput={(event) => {
+          setCaptionInteraction(current => current + 1);
+          // Typing over a selection means a direct edit, so drop the bulk-correction prompt.
+          setBulkCorrectionSelection(null);
+          // Mirror pre-edit text too, so an older save reply cannot replace an active IME composition.
+          if ((event.nativeEvent as InputEvent).isComposing) updateDraft(segment.id, event.currentTarget.value);
+        }}
+        onChange={(event) => {
+          if (!(event.nativeEvent as InputEvent).isComposing) updateDraft(segment.id, event.target.value);
+        }}
+        aria-label={`字幕 ${formatTime(segment.start)}`}
+        onSelect={(event) => {
+          const field = event.currentTarget;
+          setSegmentCursor({ id: segment.id, offset: Array.from(field.value.slice(0, field.selectionStart)).length });
+          const source = field.value.slice(field.selectionStart, field.selectionEnd).trim();
+          if (source && source.length <= 200) {
+            setCaptionInteraction(current => current + 1);
+            setBulkCorrectionSelection((current) =>
+              current?.segmentId === segment.id && current.source === source ? current
+                : { segmentId: segment.id, source, replacement: "" });
+          }
+        }}
+      />
+      <div data-caption-edit-clip={clipId}><SubtitleSegmentActions segment={structureSegment} previous={previous}
+        next={next}
+        text={text}
+        nextText={nextText}
+        cursor={cursor}
+        origin={origin} playhead={playhead}
+        disabled={!isSubtitleEditable} onEdit={saveSubtitleStructure} /></div>
+      {longEditedSubtitleWarning(segment, text) ? (
+        <p role="status" className="mt-2 text-xs font-medium text-amber-800">
+          区間が長すぎます。再生して分割してください
+        </p>
+      ) : null}
+      <div className="mt-2 flex items-center justify-between gap-3">
+        <span className="text-[11px] text-neutral-400">
+          元動画 {formatTime(segment.start)}
+        </span>
+        {isDirty ? (
+          <span className="text-[11px] font-semibold text-amber-700">
+            {confirmedBulkClip ? "編集欄を離れると保存します" : "字幕の追加・確定でまとめて反映"}
+          </span>
+        ) : null}
+        {showStyleControls && subtitleStyles ? <span className="flex items-center gap-1" aria-label="字幕の色">
+          {rowColors.map((color, colorIndex) => {
+            if (!color) return null;
+            const pressed = hasSpeakerColor(subtitleStyles, segment, color);
+            return <button type="button" key={colorIndex} disabled={!isSubtitleEditable}
+              aria-label={`色${colorIndex + 1}にする`} aria-pressed={pressed}
+              title="クリックでこの色（もう一度で戻す）。Shift＋クリックで前に塗った字幕からここまで"
+              className={`h-6 w-6 rounded-full border-2 disabled:opacity-50 ${pressed ? "ring-2 ring-sky-600 ring-offset-1" : ""}`}
+              style={{ backgroundColor: color.primaryColor ?? "#FFFFFF", borderColor: color.outlineColor ?? "#000000" }}
+              onClick={(event) => {
+                paintRow(segment, color, event.shiftKey);
+              }} />;
+          })}
+        </span> : null}
+        {showStyleControls && <button type="button" disabled={!isSubtitleEditable}
+          className="border border-sky-600 px-2 py-1 text-xs text-sky-800"
+          aria-pressed={isStyled}
+          onClick={() => {
+            editStyle(segment);
+          }}>
+          {subtitleStyles?.some((s) => s.start === segment.start && s.end === segment.end)
+            ? "個別書式を編集" : "この字幕の書式"}
+        </button>}
+      </div>
+    </div>
+  );
+});

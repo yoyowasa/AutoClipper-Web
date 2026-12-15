@@ -183,8 +183,8 @@ export function useSubtitleReviewDocument() {
   useSuggestionHydration({ jobId, review, selectedSuggestionClipId, selectedSuggestionRecord, selectedSuggestionInputSnapshot, suggestionRequestGenerationRef, selectedSuggestionSegments, setSuggestionHydrationRetryVersion, setTitleHookSuggestionRecords, suggestionHydrationRetryVersion });
 
   useSuggestionStatusPoll({ jobId, selectedSuggestionClipId, selectedSuggestionInputHash, selectedSuggestionState, selectedSuggestionRequestGeneration, setTitleHookSuggestionRecords });
-  const selectedClipContentDraft = selectedClip
-    ? clipContentDrafts[selectedClip.id] ?? contentDraftForClip(selectedClip) : null;
+  const selectedClipContentDraft = useMemo(() => selectedClip
+    ? clipContentDrafts[selectedClip.id] ?? contentDraftForClip(selectedClip) : null, [selectedClip, clipContentDrafts]);
   const bodyDuration = selectedClip
     ? Math.max(0, selectedClip.end - selectedClip.start)
     : 0;
