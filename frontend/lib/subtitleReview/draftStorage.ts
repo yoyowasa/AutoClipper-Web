@@ -115,3 +115,35 @@ export function rebaseUnchangedContent(draft: ClipContentDraft, before: ClipCont
   ])) as ClipContentDraft;
   return draft._editedFields ? { ...rebased, _editedFields: draft._editedFields } : rebased;
 }
+
+// One queue per mounted review. Cleanup on a job change uses the old snapshot's job ID.
+export function createReviewDraftWriteQueue(target: Pick<Window, "addEventListener" | "removeEventListener">) {
+  let pending: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    pending = null;
+  };
+  const flush = () => {
+    const write = pending;
+    cancel();
+    write?.();
+  };
+  target.addEventListener("pagehide", flush);
+  target.addEventListener("beforeunload", flush);
+  return {
+    schedule(write: () => void) {
+      cancel();
+      pending = write;
+      timer = setTimeout(flush, 400);
+    },
+    cancel,
+    flush,
+    close() {
+      target.removeEventListener("pagehide", flush);
+      target.removeEventListener("beforeunload", flush);
+      flush();
+    },
+  };
+}

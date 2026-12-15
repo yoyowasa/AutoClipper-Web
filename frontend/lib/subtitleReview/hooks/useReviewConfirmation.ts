@@ -266,6 +266,7 @@ export function useReviewConfirmation(context: SubtitleReviewContext) {
       setDirtySegmentIds(new Set());
       setClipContentDrafts({});
       setShortFramingDrafts({});
+      context.discardPendingReviewDraftsRef?.current?.();
       clearJobReviewDrafts(jobId);
       router.push(`/jobs/${jobId}/clips`);
     } catch (caught) {
