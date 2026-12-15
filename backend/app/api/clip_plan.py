@@ -80,6 +80,7 @@ from app.schemas import (
     ClipRejectionRead,
 )
 from app.storage.paths import StoragePaths, get_storage_paths
+from app.subtitle_terms import apply_learned_terms
 
 from app.api._job_common import (
     _completed_clip_video,
@@ -1127,6 +1128,14 @@ def approve_clip_plan(
         raise HTTPException(422, "投稿予定が0本です。見送り・判定不能の候補をキープして採用するか、範囲を調整してください。")
     transcript_segments = [TranscriptSegment.model_validate(item) for item in transcript_payload]
     transcript_segments = repair_known_transcript_artifact_segments(transcript_segments)
+    job_settings = dict(job.settings_json or {})
+    if not document.boundary_reedit and not is_manual_workflow(job_settings):
+        transcript_segments = apply_learned_terms(
+            transcript_segments,
+            job_settings,
+            paths.root,
+            output_dir,
+        )
     review_document = build_subtitle_review(
         job.id,
         selection,

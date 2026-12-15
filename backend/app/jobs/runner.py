@@ -1943,23 +1943,9 @@ def _resume_auto_after_clip_review(
 
 def _apply_learned_subtitle_terms(transcript_segments, settings, storage_paths, job_dir):
     """Replace the character's learned exact terms before review rows exist; failures keep the original text."""
-    character = settings.get("characterPresetName")
-    if not character:
-        return transcript_segments
-    try:
-        import logging
-        from app.storage.json_io import write_json_atomic
-        from app.subtitle_terms import active_rules, apply_rules
-        rules = active_rules(storage_paths.root, character)
-        segments, applied = apply_rules(list(transcript_segments), rules)
-        if applied:
-            write_json_atomic(Path(job_dir) / "learned_subtitle_terms.json", {
-                "character": character, "rules": [{k: r[k] for k in ("src", "dst", "count", "jobs")} for r in rules],
-                "applied": applied})
-        return segments
-    except Exception:
-        logging.getLogger(__name__).warning("Learned subtitle terms were not applied", exc_info=True)
-        return transcript_segments
+    from app.subtitle_terms import apply_learned_terms
+
+    return apply_learned_terms(transcript_segments, settings, storage_paths.root, job_dir)
 
 
 def run_autoclipper_job(
