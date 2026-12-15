@@ -1074,3 +1074,11 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 変更内容: プロンプトを `thumbnail_copy_v5` に更新し、中心人物名の主見出し（upper/lower）必須範囲を「3案すべて」から「3案中1案以上」へ変更（`validate_copy_subject` と `generate_validated_copy` の全体検証・上限後集約も合わせて更新）。公開タイトル既出発言の主見出し回避、3案の軸・heading・見せ方の作り分け、既出案 `previousSuggestions` を避ける指示を追加。`queue_copy_generation(force=True)`・`run_thumbnail_copy_generation`・`confirmed_thumbnail_copy(force_regenerate=True / retry_failed=True)` で前回の ready 3案を `previousSuggestions` として入力ハッシュ外で生成 payload へ渡すようにした。
 - 検証結果（ローカル）: `backend` で `ruff check . ../launcher ../scripts` 成功（ruff 0.16.10）、`python -m pytest` 2,682件成功。frontend は変更なし。
 - 未確認: 稼働での文言の変化の確認。また、プロンプト版を v5 に上げたため、次の再書き出し・最終検査で既存clipのサムネ文言も作り直しになる。
+
+## 2026-12-15 task-272 切り抜き確認の承認でも学習済みの字幕の語を適用
+
+- 目的: 学習済みの語の置換が自動経路（`run_autoclipper_job`）だけにあり、切り抜き確認で止まって承認したジョブの字幕には適用されていなかった。
+- 変更ファイル: `backend/app/subtitle_terms.py`、`backend/app/jobs/runner.py`、`backend/app/api/clip_plan.py`、`backend/tests/test_subtitle_terms.py`、`docs/SUBTITLE_TERM_LEARNING.md`、`STATUS.md`。
+- 変更内容: 適用処理を `apply_learned_terms` にまとめ、自動経路と `approve_clip_plan` の両方から呼ぶ。手動ワークフローと範囲の再編集（`boundary_reedit`）では適用しない。完成後の再編集は、人が確定した字幕を引き継ぐため変更していない。学習の条件・保存形式・API・DBは変更なし。
+- 検証（ローカル）: `ruff check . ../launcher ../scripts`（0.16.10）成功、backend 全件 `python -m pytest` 2,685件成功。承認処理の変更を外すと追加テストが失敗することも確認。frontend は変更なし。
+- 未確認: 稼働環境での適用と、字幕の手直しが減るか。既に作成済みの字幕レビューは変わらない。

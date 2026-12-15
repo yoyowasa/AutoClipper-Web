@@ -3,10 +3,15 @@ import json
 
 from app.audio.transcribe_faster_whisper import TranscriptSegment, TranscriptWord
 from app.candidates.merge_boundaries import Candidate
-from app.candidates.select_candidates import CandidateSelection
+from app.candidates.select_candidates import CandidateSelection, write_selected_clips
+from app.db import get_db
+from app.jobs.clip_plan import (
+    build_clip_plan, clip_plan_output_path, mark_clip_plan_awaiting_review, write_clip_plan,
+)
 from app.jobs.runner import _apply_learned_subtitle_terms
 from app.jobs.subtitle_review import build_subtitle_review, update_review_segment, write_subtitle_review
 from app.main import app
+from app.models import Job, Video
 from app.render.subtitle_timing import usable_words
 from app.storage.paths import StoragePaths, get_storage_paths
 from app.subtitle_terms import (
@@ -211,3 +216,188 @@ def test_review_made_before_the_character_was_stored_takes_it_from_the_job_setti
     write_subtitle_review(other, tmp_path / "outputs" / "job_none" / "subtitle_review.json")
     assert other.character_preset_name is None
     engine.dispose()
+
+
+def _seed_clip_plan_approval(
+    job_id: str,
+    *,
+    settings: dict,
+    transcript_texts: list[str],
+    boundary_reedit: bool = False,
+    previous_review=None,
+):
+    storage = app.dependency_overrides[get_storage_paths]()
+    output_dir = storage.job_outputs(job_id)
+    video_id = f"vid_{job_id}"
+    source_path = storage.uploads / f"{video_id}.mp4"
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    source_path.write_bytes(b"source video")
+    transcript_payload = [
+        {"start": 10.0 + i * 10.0, "end": 20.0 + i * 10.0, "text": text, "confidence": 0.9}
+        for i, text in enumerate(transcript_texts)
+    ]
+    clip_end = 10.0 + len(transcript_texts) * 10.0
+    candidate = Candidate(
+        id="clip_1",
+        type="normal",
+        start=10.0,
+        end=clip_end,
+        duration=clip_end - 10.0,
+        transcript_text=" ".join(transcript_texts),
+        title="見出し",
+        boundary_refined=False,
+    )
+    selection = CandidateSelection(
+        normalClips=[candidate],
+        shorts=[],
+        requestedNormalCount=1,
+        requestedShortCount=0,
+        unfilledRequestedCounts={"normal": 0, "short": 0},
+    )
+    plan = mark_clip_plan_awaiting_review(
+        build_clip_plan(job_id, selection, settings, source_duration=max(90.0, clip_end + 10.0)),
+        preview_clip_ids=[],
+    )
+    plan.boundary_reedit = boundary_reedit
+    write_clip_plan(plan, clip_plan_output_path(output_dir))
+    write_selected_clips(selection, output_dir / "selected_clips.json")
+    (output_dir / "transcript_segments.json").write_text(
+        json.dumps(transcript_payload, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    if previous_review is not None:
+        write_subtitle_review(previous_review, output_dir / "subtitle_review.json")
+    with next(app.dependency_overrides[get_db]()) as db:
+        db.add_all([
+            Video(
+                id=video_id,
+                original_filename="source.mp4",
+                stored_path=str(source_path),
+                duration=max(90.0, clip_end + 10.0),
+                width=1920,
+                height=1080,
+                has_audio=True,
+            ),
+            Job(
+                id=job_id,
+                video_id=video_id,
+                status="awaiting_clip_review",
+                progress=65,
+                current_step="切り抜き予定を確認してください",
+                settings_json=settings,
+            ),
+        ])
+        db.commit()
+    return output_dir
+
+
+def test_clip_plan_approve_applies_learned_terms_and_records_output(client):  # noqa: F811
+    storage = app.dependency_overrides[get_storage_paths]()
+    for job in ("job_1", "job_2"):
+        learn(storage.root, job, ["ラデンです", "またラデン"], [("ラデン", "らでん")])
+    settings = {
+        "characterPresetName": CHARACTER,
+        "normalClipCount": 1,
+        "shortCount": 0,
+        "requireClipPlanReview": True,
+        "requireSubtitleReview": True,
+    }
+    output_dir = _seed_clip_plan_approval(
+        "job_approve_terms",
+        settings=settings,
+        transcript_texts=["ラデンです", "別の話"],
+    )
+
+    response = client.post("/api/jobs/job_approve_terms/clip-plan/approve")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "awaiting_subtitle_review"
+
+    review = json.loads((output_dir / "subtitle_review.json").read_text(encoding="utf-8"))
+    first, second = review["segments"]
+    assert first["text"] == "らでんです"
+    assert first["originalText"] == "らでんです"
+    assert first["edited"] is False
+    assert second["text"] == "別の話"
+
+    record = json.loads((output_dir / "learned_subtitle_terms.json").read_text(encoding="utf-8"))
+    assert record["character"] == CHARACTER
+    assert record["applied"] == [{"segmentIndex": 0, "start": 10.0, "src": "ラデン", "dst": "らでん"}]
+
+    raw_transcript = json.loads((output_dir / "transcript_segments.json").read_text(encoding="utf-8"))
+    assert raw_transcript[0]["text"] == "ラデンです"
+
+
+def test_clip_plan_approve_skips_learned_terms_for_manual_workflow(client):  # noqa: F811
+    storage = app.dependency_overrides[get_storage_paths]()
+    for job in ("job_1", "job_2"):
+        learn(storage.root, job, ["ラデンです", "またラデン"], [("ラデン", "らでん")])
+    settings = {
+        "workflowMode": "manual",
+        "characterPresetName": CHARACTER,
+        "normalClipCount": 1,
+        "shortCount": 0,
+        "requireClipPlanReview": True,
+        "requireSubtitleReview": True,
+    }
+    output_dir = _seed_clip_plan_approval(
+        "job_approve_manual",
+        settings=settings,
+        transcript_texts=["ラデンです", "別の話"],
+    )
+
+    response = client.post("/api/jobs/job_approve_manual/clip-plan/approve")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "awaiting_subtitle_review"
+
+    review = json.loads((output_dir / "subtitle_review.json").read_text(encoding="utf-8"))
+    assert review["segments"][0]["text"] == "ラデンです"
+    assert review["segments"][0]["originalText"] == "ラデンです"
+    assert review["segments"][0]["edited"] is False
+    assert not (output_dir / "learned_subtitle_terms.json").exists()
+
+
+def test_clip_plan_approve_skips_learned_terms_on_boundary_reedit(client):  # noqa: F811
+    storage = app.dependency_overrides[get_storage_paths]()
+    for job in ("job_1", "job_2"):
+        learn(storage.root, job, ["ラデンです", "またラデン"], [("ラデン", "らでん")])
+    settings = {
+        "characterPresetName": CHARACTER,
+        "normalClipCount": 1,
+        "shortCount": 0,
+        "requireClipPlanReview": True,
+        "requireSubtitleReview": True,
+    }
+    initial_candidate = Candidate(
+        id="clip_1",
+        type="normal",
+        start=10.0,
+        end=20.0,
+        duration=10.0,
+        transcript_text="ラデンです",
+        title="見出し",
+        boundary_refined=False,
+    )
+    previous_review = build_subtitle_review(
+        "job_approve_reedit",
+        CandidateSelection(normalClips=[initial_candidate], shorts=[]),
+        [TranscriptSegment(start=10.0, end=20.0, text="ラデンです", confidence=0.9)],
+        render_settings=settings,
+    )
+    previous_review = update_review_segment(previous_review, previous_review.segments[0].id, "保存済みラデン")
+    output_dir = _seed_clip_plan_approval(
+        "job_approve_reedit",
+        settings=settings,
+        transcript_texts=["ラデンです", "追加のラデン"],
+        boundary_reedit=True,
+        previous_review=previous_review,
+    )
+
+    response = client.post("/api/jobs/job_approve_reedit/clip-plan/approve")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "awaiting_subtitle_review"
+
+    review = json.loads((output_dir / "subtitle_review.json").read_text(encoding="utf-8"))
+    assert [segment["text"] for segment in review["segments"]] == ["保存済みラデン", "追加のラデン"]
+    assert review["segments"][0]["edited"] is True
+    assert review["segments"][1]["edited"] is False
+    assert not (output_dir / "learned_subtitle_terms.json").exists()

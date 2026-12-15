@@ -7,6 +7,7 @@ one, and is dropped when the human leaves the source term alone or changes the r
 import difflib
 import hashlib
 import json
+import logging
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -188,3 +189,21 @@ def apply_rules(segments: list[TranscriptSegment], rules: list[dict]) -> tuple[l
         result.append(segment.model_copy(update=update))
         applied += [{"segmentIndex": index, "start": segment.start, "src": source, "dst": mapping[source]} for source in found]
     return result, applied
+
+
+def apply_learned_terms(transcript_segments, settings, storage_root, job_dir):
+    """Replace the character's learned exact terms before review rows exist; failures keep the original text."""
+    character = settings.get("characterPresetName")
+    if not character:
+        return transcript_segments
+    try:
+        rules = active_rules(Path(storage_root), character)
+        segments, applied = apply_rules(list(transcript_segments), rules)
+        if applied:
+            write_json_atomic(Path(job_dir) / "learned_subtitle_terms.json", {
+                "character": character, "rules": [{k: r[k] for k in ("src", "dst", "count", "jobs")} for r in rules],
+                "applied": applied})
+        return segments
+    except Exception:
+        logging.getLogger(__name__).warning("Learned subtitle terms were not applied", exc_info=True)
+        return transcript_segments
