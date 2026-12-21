@@ -75,7 +75,7 @@ APIは全指標の処理済み最終日までしか返さず、通常48〜72時�
 [データの鮮度と遅れ](https://developers.google.com/youtube/analytics/data_model#data_freshness_and_latency)
 
 説明文は見出し語を必要とせず、配信タイトルの次行にあるURLも対象とする。登録済みの自チャンネル全体の既知動画を除き、残るリンクは `videos.list` の投稿チャンネルIDで確認する。外部の動画IDが複数、リンク先未返却、外部動画なし、日時未返却なら未判定。尺やタイトルから動画を推定しない。
-既存の `videos.list` で公開日時と実配信開始日時を取得し、実配信開始を優先して投稿との差を太平洋時間の暦日で保存する。元配信の日時は既存の動画JSON属性内で30日まで保持する。説明文の原文は保存しない。新規に自動で結び付いた制作記録は次の同期で元配信の特定に使う。
+既存の `videos.list` で公開日時と実配信開始日時を取得し、実配信開始を優先して投稿との差を太平洋時間の暦日で保存する。元配信の日時は既存の動画JSON属性内で30日まで保持する。週次分析の結果が次の分析まで切れないよう、取得から22日を過ぎたら取り直し、取り直せない間はリンク先が変わらない限り30日まで前の値を使う。説明文の原文は保存しない。新規に自動で結び付いた制作記録は次の同期で元配信の特定に使う。
 [videos.list](https://developers.google.com/youtube/v3/docs/videos/list)、
 [動画リソース](https://developers.google.com/youtube/v3/docs/videos#liveStreamingDetails.actualStartTime)
 
