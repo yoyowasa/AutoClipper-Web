@@ -8,9 +8,10 @@ import app.intelligence.analysis_input as inputs
 import app.intelligence.sync as sync
 from app.intelligence.analysis_budget import fit_analysis_budget
 from app.intelligence.analysis_prompt import render_analysis_prompt
+from app.intelligence.common import YouTubeError
 from app.intelligence.models import VideoDailyStat, YouTubeVideo
 from app.intelligence.production_links import reconcile_safely
-from app.intelligence.source_timing import description_candidates, external_source
+from app.intelligence.source_timing import SOURCE_TIMING, description_candidates, external_source, refresh_source_timings
 from app.storage.json_io import write_json_atomic
 from test_api_routes import client as client
 from test_channel_analysis import URL, FixedGenerator, execute, prepared as prepared, valid_review
@@ -214,3 +215,73 @@ def test_weekly_totals_include_video_omitted_by_prompt_budget(prepared, monkeypa
     assert group["retention"]["retention7:watch_at_10s"]["median"] == 0.83
     assert group["id"] in fitted.evidence
     assert f"v:{VIDEO_ID}:retention7:watch_at_10s" not in fitted.evidence
+
+
+@pytest.mark.parametrize(
+    "age_days,mode,expect_call,expect_state",
+    [
+        (10, "ok", False, "kept"),
+        (25, "ok", True, "refreshed"),
+        (25, "sync_limit", True, "kept"),
+        (25, "missing", True, "kept"),
+        (31, "sync_limit", True, "cleared"),
+        (31, "missing", True, "cleared"),
+    ],
+)
+def test_source_timing_refresh_threshold_and_fallback(environment, age_days, mode, expect_call, expect_state):
+    existing = {
+        "source_video_id": SOURCE_ID,
+        "link_origin": "description",
+        "observed_at": (CLOCK - timedelta(days=age_days)).isoformat(),
+        "source_channel_id": "external-channel",
+        "source_published_at": "2026-08-29T02:00:00+00:00",
+        "source_started_at": "2026-08-30T02:00:00+00:00",
+        "days_since_source": 2,
+    }
+    video = YouTubeVideo(
+        id=VIDEO_ID,
+        channel_id=1,
+        title="公開動画",
+        published_at=CLOCK - timedelta(days=40),
+        format="long",
+        availability="available",
+        metadata_updated_at=CLOCK,
+        public_statistics={SOURCE_TIMING: existing},
+    )
+    source_item = {
+        "id": SOURCE_ID,
+        "snippet": {"channelId": "external-channel", "publishedAt": "2026-08-29T02:00:00Z"},
+        "liveStreamingDetails": {"actualStartTime": "2026-08-30T02:00:00Z"},
+    }
+
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        def videos(self, ids):
+            self.calls.append(list(ids))
+            if mode == "sync_limit":
+                raise YouTubeError("SYNC_LIMIT")
+            if mode == "missing":
+                return [(ids, [])]
+            return [(ids, [source_item])]
+
+    fake = FakeClient()
+    refresh_source_timings(
+        environment.db,
+        environment.paths,
+        fake,
+        [video],
+        {VIDEO_ID: f"配信タイトル\nhttps://youtu.be/{SOURCE_ID}"},
+        CLOCK,
+        {CHANNEL_ID},
+        {VIDEO_ID},
+    )
+    assert fake.calls == ([[SOURCE_ID]] if expect_call else [])
+    if expect_state == "kept":
+        assert video.public_statistics[SOURCE_TIMING] == existing
+    elif expect_state == "refreshed":
+        assert video.public_statistics[SOURCE_TIMING]["observed_at"] == CLOCK.isoformat()
+        assert video.public_statistics[SOURCE_TIMING]["source_video_id"] == SOURCE_ID
+    else:
+        assert SOURCE_TIMING not in video.public_statistics

@@ -12,6 +12,7 @@ from app.intelligence.models import ProductionLink
 from app.intelligence.production_catalog import read_families
 
 SOURCE_TIMING = "source_timing"
+SOURCE_TIMING_REFRESH_AFTER = timedelta(days=22)
 URL = re.compile(r"https?://[^\s<>「」【】]+")
 
 
@@ -97,10 +98,16 @@ def refresh_source_timings(db, paths, client, videos, descriptions, stamp, own_c
         origin = "production_record" if explicit else "description"
         candidates = {explicit} if explicit else description_candidates(descriptions.get(video.id, ""), own_ids)
         timing = fresh_source_timing(video, stamp)
-        if (timing and candidates == {timing["source_video_id"]} and timing["link_origin"] == origin
-                and (explicit or (timing.get("source_channel_id") and timing["source_channel_id"] not in own_channel_ids))):
+        matches_existing = bool(
+            timing
+            and candidates == {timing["source_video_id"]}
+            and timing["link_origin"] == origin
+            and (explicit or (timing.get("source_channel_id") and timing["source_channel_id"] not in own_channel_ids))
+        )
+        if matches_existing and datetime.fromisoformat(timing["observed_at"]) >= stamp - SOURCE_TIMING_REFRESH_AFTER:
             continue
-        video.public_statistics = {k: v for k, v in video.public_statistics.items() if k != SOURCE_TIMING}
+        if not matches_existing:
+            video.public_statistics = {k: v for k, v in video.public_statistics.items() if k != SOURCE_TIMING}
         candidates.discard(video.id)
         if candidates:
             lookup.append((video, origin, candidates))
