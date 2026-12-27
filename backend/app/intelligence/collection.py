@@ -2,12 +2,15 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
 from app.intelligence.common import YouTubeError
-from app.intelligence.youtube_client import INITIAL_LIMIT, REPORT_PAGE_SIZE, RETENTION_DIMENSION, RETENTION_METRICS, YouTubeClient
+from app.intelligence.youtube_client import (
+    INITIAL_LIMIT, REPORT_PAGE_SIZE, RETENTION_DIMENSION, RETENTION_METRICS, TRAFFIC_SOURCE_DIMENSION, YouTubeClient,
+)
 from app.intelligence.evaluation_rules import PACIFIC, initial_window
 
 
 RETENTION_WINDOWS = {"retention7": 7, "retention30": 30}
 INITIAL_WINDOWS = {"first30": 30, "first7": 7}
+TRAFFIC_WINDOWS = frozenset({"traffic_current", "traffic_previous", "traffic_day"})
 RETENTION_DEFINITION = "youtube-retention-v1"
 # Reports can silently truncate endDate. Allow the documented 48–72 hour
 # processing delay after the last Pacific day has fully ended.
@@ -109,7 +112,7 @@ def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: date
     end = stamp.replace(tzinfo=UTC).astimezone(PACIFIC).date() - timedelta(days=1)
     start = end - timedelta(days=59)
     reports = []
-    pending = [item for item in (pending or []) if item["kind"] not in RETENTION_WINDOWS]
+    pending = [item for item in (pending or []) if item["kind"] not in RETENTION_WINDOWS and item["kind"] not in TRAFFIC_WINDOWS]
 
     def fetch(kind, begin, finish, dimensions=""):
         rows = client.report(external_id, begin, finish, dimensions)
@@ -150,8 +153,38 @@ def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: date
         for video_id in request.video_ids:
             video_rows = [row for row in rows if row.get("video", video_id) == video_id]
             reports.append(CollectedReport(request.kind, request.start, request.end, video_rows, video_id, error))
+    reports.extend(collect_traffic_sources(client, external_id, start, end, last))
     reports.extend(collect_retention(client, external_id, videos, end, last, retention_states or {}, retention_final))
     return start, end, last, reports, checkpoint
+
+
+def collect_traffic_sources(client: YouTubeClient, external_id: str, start: date, end: date, last: date) -> list[CollectedReport]:
+    requests = (
+        ("traffic_current", last - timedelta(days=27), last, TRAFFIC_SOURCE_DIMENSION),
+        ("traffic_previous", last - timedelta(days=55), last - timedelta(days=28), TRAFFIC_SOURCE_DIMENSION),
+        ("traffic_day", start, end, f"day,{TRAFFIC_SOURCE_DIMENSION}"),
+    )
+    reports = []
+    for kind, begin, finish, dimensions in requests:
+        before = client.requests
+        try:
+            rows = client.report(external_id, begin, finish, dimensions)
+        except YouTubeError as failure:
+            if failure.code == "RECONNECT_REQUIRED":
+                raise
+            if failure.code == "SYNC_LIMIT":
+                if client.requests > before:
+                    reports.append(CollectedReport(kind, begin, finish, [], error=failure))
+                return reports
+            reports.append(CollectedReport(kind, begin, finish, [], error=failure))
+            if failure.code == "QUOTA_EXCEEDED":
+                return reports
+            continue
+        except ValueError:
+            reports.append(CollectedReport(kind, begin, finish, [], error=YouTubeError("INVALID_RESPONSE")))
+            continue
+        reports.append(CollectedReport(kind, begin, finish, rows))
+    return reports
 
 
 def collect_retention(client, external_id, videos, end, last, states, final_windows):

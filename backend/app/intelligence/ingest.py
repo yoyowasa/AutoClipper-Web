@@ -10,8 +10,8 @@ from app.intelligence.common import YouTubeError
 from app.intelligence.models import SyncRun, VideoDailyStat, YouTubeVideo
 from app.intelligence.policy import statistical_expiry
 from app.intelligence.source_timing import SOURCE_TIMING, fresh_source_timing
-from app.intelligence.collection import RETENTION_DEFINITION, RETENTION_WINDOWS
-from app.intelligence.youtube_client import METRICS, RETENTION_METRICS
+from app.intelligence.collection import RETENTION_DEFINITION, RETENTION_WINDOWS, TRAFFIC_WINDOWS
+from app.intelligence.youtube_client import METRICS, RETENTION_METRICS, TRAFFIC_SOURCE_DIMENSION, TRAFFIC_SOURCE_METRICS
 from app.intelligence.video_formats import content_format
 
 
@@ -54,13 +54,21 @@ def ingest_video(db: Session, channel_id: int, item: dict[str, Any], observed: d
 
 def save_report(db: Session, run: SyncRun, config: Settings, kind, start, end, rows, observed, video_id=None,
                 *, error: YouTubeError | None = None, attempts: int | None = None, missing_reason: str | None = None) -> None:
-    metrics = RETENTION_METRICS if kind in RETENTION_WINDOWS else METRICS
+    metrics = RETENTION_METRICS if kind in RETENTION_WINDOWS else TRAFFIC_SOURCE_METRICS if kind in TRAFFIC_WINDOWS else METRICS
     if error:
         details = error.details()
         if missing_reason:
             details.update(reason=missing_reason, lastError=error.code)
         run.missing_reports = [*run.missing_reports, {"kind": kind, "videoId": video_id, "start": str(start), "end": str(end),
                                                     **details}]
+    elif rows and kind in TRAFFIC_WINDOWS:
+        placeholder = db.scalar(select(VideoDailyStat).where(
+            VideoDailyStat.channel_id == run.channel_id, VideoDailyStat.kind == kind,
+            VideoDailyStat.dimension_key == ":",
+            VideoDailyStat.period_start == start, VideoDailyStat.period_end == end))
+        if placeholder and not any(value is not None for value in placeholder.values.values()):
+            db.delete(placeholder)
+            db.flush()
     elif rows and video_id and kind not in RETENTION_WINDOWS:
         # A successful retry supersedes the null placeholder for that range.
         placeholder = db.scalar(select(VideoDailyStat).where(
@@ -81,8 +89,8 @@ def save_report(db: Session, run: SyncRun, config: Settings, kind, start, end, r
     for row in rows or [{}]:
         selected_id = row.get("video", video_id)
         dimensions = {key: value for key, value in row.items() if key not in metrics}
-        key = ":".join(str(dimensions.get(name, selected_id if name == "video" else ""))
-                       for name in ("day", "video", "creatorContentType"))
+        key_names = ("day", TRAFFIC_SOURCE_DIMENSION) if kind in TRAFFIC_WINDOWS else ("day", "video", "creatorContentType")
+        key = ":".join(str(dimensions.get(name, selected_id if name == "video" else "")) for name in key_names)
         period_start = date.fromisoformat(row["day"]) if "day" in row else start
         period_end = date.fromisoformat(row["day"]) if "day" in row else end
         saved = db.scalar(select(VideoDailyStat).where(

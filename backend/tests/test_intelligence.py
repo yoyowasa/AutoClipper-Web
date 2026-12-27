@@ -189,6 +189,11 @@ def transport(request):
                               ("elapsedVideoTimeRatio", "audienceWatchRatio", "relativeRetentionPerformance")],
             "rows": [[index / 100, 0.83, 0.56] for index in range(1, 101)],
         })
+    if dimensions in {"insightTrafficSourceType", "day,insightTrafficSourceType"}:
+        dims = {"day": request.url.params["endDate"], "insightTrafficSourceType": "SHORTS"}
+        row = {**{key: dims[key] for key in dimensions.split(",")},
+               "views": 10, "engagedViews": 8, "estimatedMinutesWatched": 5}
+        return httpx.Response(200, json={"columnHeaders": [{"name": key} for key in row], "rows": [list(row.values())]})
     dims = {"day": "2026-10-13", "video": VIDEO_ID, "creatorContentType": "SHORTS"}
     row = api_row({key: dims[key] for key in dimensions.split(",") if key}, shares=None)
     return httpx.Response(200, json={"columnHeaders": [{"name": key} for key in row], "rows": [list(row.values())]})

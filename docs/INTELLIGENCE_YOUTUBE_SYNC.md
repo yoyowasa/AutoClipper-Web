@@ -44,7 +44,9 @@ Clip Intelligenceのファイル・DB・認証情報は読み取り/参照だけ
 ## 取得と保存
 
 参照元の `collect_self` / `native_report` の基本取得を移植し、動画別日次を追加する。
-流入元・表示回数・CTR・Shortsのスワイプ率・収益は取得しない。
+流入元はチャンネル全体の集計だけ取得する(task-275)。表示回数・CTR・Shortsのスワイプ率・収益は取得しない(現在の実装)。
+2026-12-27にユーザーが承認した追加(未実装): 表示回数・CTRは一括レポートで動画別・日別に取得する。
+内容は下の「流入元(task-275)」「表示回数・CTR(承認済み・未実装)」に従う。Shortsのスワイプ率は公式APIに指標が無く、収益とともに引き続き取得しない。
 
 |対象|取得範囲・粒度|
 |---|---|
@@ -101,6 +103,45 @@ HTTPはRQへの登録だけを行う。同一チャンネルの二重同期はDB
 RQはこの上限＋30秒（既定150秒）。通信中はORMのautoflushを止め、取得完了後に一括commitする。
 必須部分の失敗では今回の統計を公開せず、前回の成功分を残す。失敗履歴は別途commitする。
 workerの強制終了と取り残しは、失敗ハンドラ/保守からsync_runsをfailedにする。
+
+### 流入元(task-275)
+
+2026-12-27承認、task-275で実装。保存までで、自己分析・画面・選び方の判定にはまだ渡していない。稼働環境での実取得は未確認。
+
+|対象|取得範囲・粒度|
+|---|---|
+|流入元(期間)|期間集計と同じ28日とその前28日。`insightTrafficSourceType` 別、チャンネル全体|
+|流入元(日次)|チャンネル日次と同じ60日。`day,insightTrafficSourceType`、チャンネル全体|
+
+- 既存の `reports.query` と `yt-analytics.readonly` で取得する。指標は views・engagedViews・estimatedMinutesWatched の3つだけ。Shortsフィードからの流入は `SHORTS` の値で分かれる。
+- 公式の値のまま保存し、返却の無い流入元を0にしない。動画別の流入元は取得しない。
+- 1同期3レポート。期間の2本は各1要求、日次は200行ごとのページ分割で流入元の数に応じて数要求になる(流入元12種なら60日で4要求)。通常取得の後、維持率の前に行い、90要求・時間予算に含める。
+- 種別は `traffic_current`・`traffic_previous`・`traffic_day`。流入元ごと(日次は日×流入元ごと)に `video_daily_stats` の1行。同じ期間の再取得は置き換える。
+- 失敗は任意レポートと同じ扱いで、理由を同期履歴に残し、同期全体を失敗にしない。再接続が必要な失敗は従来どおり全体失敗。予算切れのときは今回の同期では取得せず、`pending_reports` にも入れない(次の同期で取り直す)。
+- 形式別(`creatorContentType`)との組み合わせは未確認のため、付けていない。
+- [ディメンション](https://developers.google.com/youtube/analytics/dimensions)、[チャンネルレポート](https://developers.google.com/youtube/analytics/channel_reports)
+
+### 表示回数・CTR(承認済み・未実装)
+
+2026-12-27承認。実装までは取り込んでいない。YouTube側のジョブだけ同日に作成済み(下記)。
+
+- 対象は YouTube Reporting API の一括レポート `channel_reach_basic_a1` だけ。次元は date・channel_id・video_id、指標は `video_thumbnail_impressions` と `video_thumbnail_impressions_ctr`。`reports.query` にはこの指標が無い。流入元・端末別の `channel_reach_combined_a1` は取得しない。
+- 権限は既存の2スコープのまま。2026-12-27に2チャンネルとも、レポート種別の一覧に reach レポートが出ることを確認した。Google Cloud プロジェクトで YouTube Reporting API を有効にしておく必要がある(同日に有効化)。
+- レポートを受け取るには、チャンネルごとにジョブを1つ作る。同期の中で、ジョブが無いときだけ作る。既にあれば作らない。作成は同期履歴に残す。
+- 2026-12-27 04:48 UTC に、2チャンネルへ手動でジョブを作成した(名前 `autoclipper-reach-basic`)。実装はこの既存ジョブを使い、重ねて作らない。
+- ジョブ作成後、過去30日分が数日で作られ、以後は1日1本。通常のレポートは作成から60日、遡及分は30日で取得できなくなる。上のジョブの遡及分は2027-01-26ごろまでに取り込む必要がある。
+- 同期ごとに、未取得のレポートを古い順に最大10本取り込む。遡及分に期限があるため、通常取得の後・維持率の前に行う。
+- 同じ期間のレポートが作り直されたら、作成時刻の新しいほうで置き換える。取り込み済みのレポートIDは再取得しない。
+- 保存先は既存の `video_daily_stats`。種別は `reach_day`、出所は `youtube_reporting`。新しいテーブルと列は追加しない。登録済みの自チャンネル動画の行だけ保存し、それ以外は捨てる。CSVの原本は保存しない。保持期限は他の統計と同じ。
+- レポートに行が無い動画・日は保存しない。見出しだけのレポートはその日を `NO_ROWS` とし、0にしない。
+- CTRは公式値のまま保存する。日次のCTRを平均し直さない。単位(割合か百分率か)は最初のレポートで確認するまで仮定しない。
+- 定義は「サムネが1秒以上・50%以上表示された回数」と、そこからのクリック率。Shortsフィードの表示を含むかは公式に記載が無い。届いたレポートで確認するまで、ショートの表示回数を「Shortsフィードの表示機会」と扱わない。
+- 一括レポートの要求(ジョブ一覧・レポート一覧・取得)も90要求と時間予算に数える。通常は1同期3要求、遡及中は最大12要求。
+- 一括レポートの失敗・打切り・API無効(`SERVICE_DISABLED`)は任意レポートと同じ扱いにする。同期全体を失敗にせず、理由を同期履歴に残す。401・再接続が必要な失敗は従来どおり全体失敗。
+- チャンネルの接続を解除しても YouTube 側のジョブは残る。削除の可否は未確認で、削除機能は作らない。
+- 未確認: 遡及30日が reach レポートにも当てはまるか、Shortsの扱い、CTRの単位、利用枠の上限。
+- この節は保存までを決める。自己分析への入力・画面表示・選び方の判定に使うかは、それぞれの文書の変更として別に決める。
+- [Reporting API の概要](https://developers.google.com/youtube/reporting/v1/reports)、[チャンネルレポート](https://developers.google.com/youtube/reporting/v1/reports/channel_reports)、[認可](https://developers.google.com/youtube/reporting/guides/authorization)、[更新履歴](https://developers.google.com/youtube/reporting/revision_history)
 
 ### 動画別日次の分割・一時障害（task-206）
 

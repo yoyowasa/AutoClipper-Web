@@ -137,7 +137,7 @@ def channel_transport(count, calls, fail=None, *, published=None):
                 for id in params["id"].split(",")]})
         if endpoint != "reports":
             return transport(request)
-        if params.get("dimensions") == "elapsedVideoTimeRatio":
+        if params.get("dimensions") in {"elapsedVideoTimeRatio", "insightTrafficSourceType", "day,insightTrafficSourceType"}:
             return transport(request)
         dimensions = params.get("dimensions", "").split(",") if params.get("dimensions") else []
         selected = params["filters"].removeprefix("video==").split(",") if params.get("filters") else [None]
@@ -192,11 +192,12 @@ def test_20_videos_keep_normal_sync_during_retention_backfill(client, environmen
     for _ in range(2):
         calls = []
         saved = run_sync(environment, run_id, channel_transport(20, calls))
-        assert saved.status == "success" and saved.request_count == 75 and not saved.truncated
+        assert saved.status == "success" and saved.request_count == 78 and not saved.truncated
         assert not any(item["kind"] == "pending_reports" for item in saved.missing_reports)
         dimensions = [r.url.params.get("dimensions") for r in calls if r.url.path.endswith("/reports")]
         assert dimensions[:12] == ["day", None, None, *["day,video"] * 7, "video", "video,creatorContentType"]
         assert dimensions[12:52] == ["creatorContentType"] * 40
+        assert dimensions[52:55] == ["insightTrafficSourceType", "insightTrafficSourceType", "day,insightTrafficSourceType"]
         assert "day,video" in dimensions
         assert dimensions.count("creatorContentType") == 40
         assert dimensions[-20:] == ["elapsedVideoTimeRatio"] * 20
