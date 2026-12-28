@@ -15,6 +15,7 @@ ERROR_MESSAGES = {
     "OAUTH_FAILED": "Google認可を完了できませんでした。接続をやり直してください。",
     "SCOPES_MISSING": "動画とAnalyticsの読み取り権限を両方許可してください。",
     "QUOTA_EXCEEDED": "YouTube APIの利用枠を超えました。時間をおいて同期してください。",
+    "SERVICE_DISABLED": "YouTube Reporting APIがGoogle Cloudプロジェクトで有効になっていません。",
     "FORBIDDEN": "YouTube APIの権限またはAPIの有効化を確認してください。",
     "NETWORK_ERROR": "YouTube APIに接続できませんでした。",
     "API_REJECTED": "YouTube APIが要求を受け付けませんでした。",

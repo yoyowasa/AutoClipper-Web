@@ -173,6 +173,14 @@ def api_row(dimensions, **overrides):
 
 def transport(request):
     endpoint = request.url.path.rsplit("/", 1)[-1]
+    if request.url.host == "youtubereporting.googleapis.com":
+        if endpoint == "jobs" and request.method == "GET":
+            return httpx.Response(200, json={"jobs": [{
+                "id": "job-reach-1", "reportTypeId": "channel_reach_basic_a1",
+                "name": "autoclipper-reach-basic", "createTime": "2026-10-01T00:00:00Z",
+            }]})
+        if endpoint == "reports":
+            return httpx.Response(200, json={"reports": []})
     if endpoint == "channels":
         return httpx.Response(200, json={"items": [{"id": CHANNEL_ID, "snippet": {"title": "本人"},
             "contentDetails": {"relatedPlaylists": {"uploads": "uploads"}}}]})

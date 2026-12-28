@@ -1,7 +1,9 @@
 import math
+import re
 import time
 from datetime import date
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -14,6 +16,11 @@ RETENTION_METRICS = ("audienceWatchRatio", "relativeRetentionPerformance")
 TRAFFIC_SOURCE_DIMENSION = "insightTrafficSourceType"
 TRAFFIC_SOURCE_DIMENSIONS = frozenset({TRAFFIC_SOURCE_DIMENSION, f"day,{TRAFFIC_SOURCE_DIMENSION}"})
 TRAFFIC_SOURCE_METRICS = ("views", "engagedViews", "estimatedMinutesWatched")
+REPORTING_BASE = "https://youtubereporting.googleapis.com/v1/"
+REPORTING_HOST = "youtubereporting.googleapis.com"
+REACH_REPORT_TYPE = "channel_reach_basic_a1"
+REACH_JOB_NAME = "autoclipper-reach-basic"
+REACH_METRICS = ("video_thumbnail_impressions", "video_thumbnail_impressions_ctr")
 MAX_REQUESTS = 90
 DISCOVERY_LIMIT = 200
 INITIAL_LIMIT = 50
@@ -23,16 +30,25 @@ RETRY_DELAYS = (0.25, 0.5)
 
 
 def response_error(response: httpx.Response) -> YouTubeError:
+    reasons: list[Any] = []
     try:
-        reasons = [row.get("reason") for row in response.json().get("error", {}).get("errors", [])]
+        payload = response.json()
+        error_body = payload.get("error", {}) if isinstance(payload, dict) else {}
+        if isinstance(error_body, dict):
+            for key in ("errors", "details"):
+                items = error_body.get(key, [])
+                if isinstance(items, list):
+                    reasons.extend(row.get("reason") for row in items if isinstance(row, dict))
     except (ValueError, AttributeError, TypeError):
         reasons = []
     status = response.status_code
+    str_reasons = {reason for reason in reasons if isinstance(reason, str)}
     if status == 401:
         code = "RECONNECT_REQUIRED"
-    elif status == 429 or (status == 403 and any(reason in {"quotaExceeded", "dailyLimitExceeded"} for reason in reasons
-                                               if isinstance(reason, str))):
+    elif status == 429 or (status == 403 and bool(str_reasons & {"quotaExceeded", "dailyLimitExceeded"})):
         code = "QUOTA_EXCEEDED"
+    elif status == 403 and bool(str_reasons & {"SERVICE_DISABLED", "accessNotConfigured"}):
+        code = "SERVICE_DISABLED"
     elif status == 403:
         code = "FORBIDDEN"
     elif 500 <= status < 600:
@@ -51,10 +67,9 @@ class YouTubeClient:
         self._deadline = clock() + budget_seconds
         self.requests = 0
 
-    def get(self, endpoint: str, params: dict[str, Any], *, analytics: bool = False, retry: bool = True) -> dict[str, Any]:
-        if endpoint not in ({"reports"} if analytics else {"channels", "playlistItems", "videos"}):
-            raise YouTubeError("API_REJECTED")
-        base = "https://youtubeanalytics.googleapis.com/v2/" if analytics else "https://www.googleapis.com/youtube/v3/"
+    def _send(self, method: str, url: str, *, params: dict[str, Any] | None = None,
+              json_body: dict[str, Any] | None = None, retry: bool = True) -> httpx.Response:
+        ok_status = {200, 201} if method == "POST" else {200}
         try:
             delays = RETRY_DELAYS if retry else ()
             for attempt in range(len(delays) + 1):
@@ -63,14 +78,13 @@ class YouTubeClient:
                     raise YouTubeError("SYNC_LIMIT")
                 self.requests += 1
                 with httpx.Client(transport=self._transport, timeout=min(10, remaining), follow_redirects=False) as client:
-                    response = client.get(base + endpoint, params=params, headers={"Authorization": "Bearer " + self._token})
+                    response = client.request(
+                        method, url, params=params, json=json_body, headers={"Authorization": "Bearer " + self._token},
+                    )
                 if self._clock() >= self._deadline:
                     raise YouTubeError("SYNC_LIMIT")
-                if response.status_code == 200:
-                    result = response.json()
-                    if not isinstance(result, dict):
-                        raise YouTubeError("INVALID_RESPONSE")
-                    return result
+                if response.status_code in ok_status:
+                    return response
                 if response.status_code not in RETRYABLE_STATUS or attempt == len(delays):
                     raise response_error(response)
                 delay = delays[attempt]
@@ -79,8 +93,60 @@ class YouTubeClient:
                 self._sleep(delay)
         except httpx.HTTPError:
             raise YouTubeError("SYNC_LIMIT" if self._clock() >= self._deadline else "NETWORK_ERROR") from None
+        raise YouTubeError("SYNC_LIMIT")
+
+    def _json_response(self, response: httpx.Response) -> dict[str, Any]:
+        try:
+            result = response.json()
         except ValueError:
             raise YouTubeError("INVALID_RESPONSE") from None
+        if not isinstance(result, dict):
+            raise YouTubeError("INVALID_RESPONSE")
+        return result
+
+    def get(self, endpoint: str, params: dict[str, Any], *, analytics: bool = False, retry: bool = True) -> dict[str, Any]:
+        if endpoint not in ({"reports"} if analytics else {"channels", "playlistItems", "videos"}):
+            raise YouTubeError("API_REJECTED")
+        base = "https://youtubeanalytics.googleapis.com/v2/" if analytics else "https://www.googleapis.com/youtube/v3/"
+        return self._json_response(self._send("GET", base + endpoint, params=params, retry=retry))
+
+    def _reporting_list(self, path: str, item_key: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        token, seen = "", set()
+        while True:
+            params = {"pageToken": token} if token else None
+            result = self._json_response(self._send("GET", REPORTING_BASE + path, params=params, retry=True))
+            page = result.get(item_key, [])
+            if not isinstance(page, list):
+                raise YouTubeError("INVALID_RESPONSE")
+            items.extend(page)
+            token = result.get("nextPageToken", "")
+            if not token:
+                return items
+            if not isinstance(token, str) or token in seen:
+                raise YouTubeError("INVALID_RESPONSE")
+            seen.add(token)
+
+    def reporting_jobs(self) -> list[dict[str, Any]]:
+        return self._reporting_list("jobs", "jobs")
+
+    def create_reporting_job(self, report_type_id: str = REACH_REPORT_TYPE, name: str = REACH_JOB_NAME) -> dict[str, Any]:
+        body = {"reportTypeId": report_type_id, "name": name}
+        return self._json_response(self._send("POST", REPORTING_BASE + "jobs", json_body=body, retry=False))
+
+    def reporting_job_reports(self, job_id: str) -> list[dict[str, Any]]:
+        if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", job_id):
+            raise YouTubeError("INVALID_RESPONSE")
+        return self._reporting_list(f"jobs/{job_id}/reports", "reports")
+
+    def download_reporting_csv(self, download_url: str) -> str:
+        if not isinstance(download_url, str) or not download_url:
+            raise YouTubeError("INVALID_RESPONSE")
+        parsed = urlsplit(download_url)
+        if (parsed.scheme != "https" or parsed.hostname != REPORTING_HOST
+                or parsed.username is not None or parsed.password is not None or parsed.port not in {None, 443}):
+            raise YouTubeError("INVALID_RESPONSE")
+        return self._send("GET", download_url, retry=True).text
 
     def identity(self) -> dict[str, Any]:
         items = self.get("channels", {"part": "snippet,contentDetails", "mine": "true"}).get("items", [])

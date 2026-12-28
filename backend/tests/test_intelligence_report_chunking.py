@@ -118,6 +118,8 @@ def channel_transport(count, calls, fail=None, *, published=None):
     ids = [f"video{i:06}" for i in range(count)]
     def mocked(request):
         calls.append(request)
+        if request.url.host == "youtubereporting.googleapis.com":
+            return transport(request)
         endpoint, params = request.url.path.rsplit("/", 1)[-1], request.url.params
         if fail:
             error = fail(endpoint, params)
@@ -192,9 +194,12 @@ def test_20_videos_keep_normal_sync_during_retention_backfill(client, environmen
     for _ in range(2):
         calls = []
         saved = run_sync(environment, run_id, channel_transport(20, calls))
-        assert saved.status == "success" and saved.request_count == 78 and not saved.truncated
+        assert saved.status == "success" and saved.request_count == 80 and not saved.truncated
         assert not any(item["kind"] == "pending_reports" for item in saved.missing_reports)
-        dimensions = [r.url.params.get("dimensions") for r in calls if r.url.path.endswith("/reports")]
+        dimensions = [
+            r.url.params.get("dimensions") for r in calls
+            if r.url.host == "youtubeanalytics.googleapis.com" and r.url.path.endswith("/reports")
+        ]
         assert dimensions[:12] == ["day", None, None, *["day,video"] * 7, "video", "video,creatorContentType"]
         assert dimensions[12:52] == ["creatorContentType"] * 40
         assert dimensions[52:55] == ["insightTrafficSourceType", "insightTrafficSourceType", "day,insightTrafficSourceType"]

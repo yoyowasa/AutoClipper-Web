@@ -1114,3 +1114,11 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 検証: ローカルのモックで、lock と同じ Ruff 0.16.10 が pass、`backend` の pytest は全件成功（件数はPRに記録）。frontend は変更なし。
 - 反映時: launcher・プロンプト・返答の形は変えていないため、中継の再起動は不要。DBスキーマ変更なし。
 - 未確認: 実際のYouTube応答での取得（流入元の値の種類、日次の行数と要求数）、稼働環境での同期。CI。
+
+## 2026-12-28 task-276 同期に表示回数・CTR(一括レポート)の取り込みを追加
+
+- 目的: ショートの再生低下の原因を確かめるため、YouTube Reporting API の `channel_reach_basic_a1` から動画別・日別の表示回数とCTRを同期で保存する。保存までで、自己分析・画面・選び方の判定には渡さない。
+- 変更ファイル: `backend/app/intelligence/common.py`、`youtube_client.py`、`collection.py`、`ingest.py`、`sync.py`、`analysis_input.py`、`backend/tests/test_intelligence_reach_reports.py`、`test_intelligence.py`、`test_intelligence_report_chunking.py`、`test_intelligence_traffic_sources.py`、`docs/INTELLIGENCE_YOUTUBE_SYNC.md`、`docs/AUTOCLIPPER_CURRENT_AND_TARGET_SPEC_2026-09-25.md`、`STATUS.md`。
+- 変更内容: Reporting API 用の要求(ジョブ一覧・作成・レポート一覧・`youtubereporting.googleapis.com` の `https` 限定CSV取得、403の `SERVICE_DISABLED` / `accessNotConfigured` 分類)を追加。流入元の後・維持率の前に `collect_reach_reports` を実行し、既存ジョブ(複数なら最古)を利用、無ければ作成して当回は取り込まない。未取得レポートを `startTime` 古い順に最大10本取得し、同日の `reach_day` (`source="youtube_reporting"`, `definition_version="channel_reach_basic_a1"`) を置き換えて保存する。登録外の動画・別チャンネル行は捨て、保存行が無いレポートは `NO_ROWS` / `NO_TRACKED_VIDEO_ROWS` の目印1行を保存。CTRはCSVの数値のまま保存。`analysis_input.py` の `missing_reports` から `reach_day` / `reach_job` を除外。スキーマ・スコープ・画面・中継は変更なし。
+- 検証(作業コピー、モックのみ): lock版 Ruff 0.16.10 通過、backend pytest 2714 passed。Codex 検証の指摘3点(CSVの例外・一覧の不正1件・作成時刻の小数秒)は修正済み。frontend は変更なしで未実行。CI・実APIは未確認。
+- 未解決・未確認: テスト実行とCI結果、稼働環境での実取得、遡及30日が reach レポートにも当てはまるか、Shortsフィード表示の扱い、CTRの単位、利用枠の上限。

@@ -79,7 +79,10 @@ def test_traffic_source_requests_use_channel_scope_periods_and_order(client, env
     saved = run_sync(environment, run_id, traffic_transport(calls))
     assert saved.status == "success"
 
-    report_params = [request.url.params for request in calls if request.url.path.endswith("/reports")]
+    report_params = [
+        request.url.params for request in calls
+        if request.url.host == "youtubeanalytics.googleapis.com" and request.url.path.endswith("/reports")
+    ]
     traffic_indices = [
         index for index, params in enumerate(report_params)
         if params.get("dimensions") in {"insightTrafficSourceType", "day,insightTrafficSourceType"}
