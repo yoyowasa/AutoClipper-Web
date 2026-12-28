@@ -44,9 +44,8 @@ Clip Intelligenceのファイル・DB・認証情報は読み取り/参照だけ
 ## 取得と保存
 
 参照元の `collect_self` / `native_report` の基本取得を移植し、動画別日次を追加する。
-流入元はチャンネル全体の集計だけ取得する(task-275)。表示回数・CTR・Shortsのスワイプ率・収益は取得しない(現在の実装)。
-2026-12-27にユーザーが承認した追加(未実装): 表示回数・CTRは一括レポートで動画別・日別に取得する。
-内容は下の「流入元(task-275)」「表示回数・CTR(承認済み・未実装)」に従う。Shortsのスワイプ率は公式APIに指標が無く、収益とともに引き続き取得しない。
+流入元はチャンネル全体の集計だけ取得する(task-275)。表示回数・CTRは一括レポートで動画別・日別に取得する(task-276、保存まで。稼働環境での実取得は未確認)。
+内容は下の「流入元(task-275)」「表示回数・CTR(task-276)」に従う。Shortsのスワイプ率は公式APIに指標が無く、収益とともに引き続き取得しない。
 
 |対象|取得範囲・粒度|
 |---|---|
@@ -121,9 +120,9 @@ workerの強制終了と取り残しは、失敗ハンドラ/保守からsync_ru
 - 形式別(`creatorContentType`)との組み合わせは未確認のため、付けていない。
 - [ディメンション](https://developers.google.com/youtube/analytics/dimensions)、[チャンネルレポート](https://developers.google.com/youtube/analytics/channel_reports)
 
-### 表示回数・CTR(承認済み・未実装)
+### 表示回数・CTR(task-276)
 
-2026-12-27承認。実装までは取り込んでいない。YouTube側のジョブだけ同日に作成済み(下記)。
+task-276で実装。稼働環境での実取得は未確認。2026-12-27承認、YouTube側のジョブも同日に作成済み(下記)。保存までで、自己分析・画面・選び方の判定にはまだ渡していない。
 
 - 対象は YouTube Reporting API の一括レポート `channel_reach_basic_a1` だけ。次元は date・channel_id・video_id、指標は `video_thumbnail_impressions` と `video_thumbnail_impressions_ctr`。`reports.query` にはこの指標が無い。流入元・端末別の `channel_reach_combined_a1` は取得しない。
 - 権限は既存の2スコープのまま。2026-12-27に2チャンネルとも、レポート種別の一覧に reach レポートが出ることを確認した。Google Cloud プロジェクトで YouTube Reporting API を有効にしておく必要がある(同日に有効化)。
@@ -139,6 +138,12 @@ workerの強制終了と取り残しは、失敗ハンドラ/保守からsync_ru
 - 一括レポートの要求(ジョブ一覧・レポート一覧・取得)も90要求と時間予算に数える。通常は1同期3要求、遡及中は最大12要求。
 - 一括レポートの失敗・打切り・API無効(`SERVICE_DISABLED`)は任意レポートと同じ扱いにする。同期全体を失敗にせず、理由を同期履歴に残す。401・再接続が必要な失敗は従来どおり全体失敗。
 - チャンネルの接続を解除しても YouTube 側のジョブは残る。削除の可否は未確認で、削除機能は作らない。
+- 取り込み済みの判定は、保存した行の `dimensions.reportId` で行う(新しいテーブル・列を使わない)。
+- 保存する行が無いレポートは、その日の目印を1行保存する(`NO_ROWS` / `NO_TRACKED_VIDEO_ROWS`)。
+- 同じ種別のジョブが複数あるときは、作成の最も古い1つを使う。
+- ジョブを作成した同期では、レポートの取り込みを行わない。
+- 取得先は `youtubereporting.googleapis.com` の `https` だけに限る。
+- 通常取得が要求数の上限で打ち切られた同期では、流入元と同じく取り込まない。
 - 未確認: 遡及30日が reach レポートにも当てはまるか、Shortsの扱い、CTRの単位、利用枠の上限。
 - この節は保存までを決める。自己分析への入力・画面表示・選び方の判定に使うかは、それぞれの文書の変更として別に決める。
 - [Reporting API の概要](https://developers.google.com/youtube/reporting/v1/reports)、[チャンネルレポート](https://developers.google.com/youtube/reporting/v1/reports/channel_reports)、[認可](https://developers.google.com/youtube/reporting/guides/authorization)、[更新履歴](https://developers.google.com/youtube/reporting/revision_history)

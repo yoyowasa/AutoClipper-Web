@@ -2,7 +2,7 @@ import re
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -10,8 +10,12 @@ from app.intelligence.common import YouTubeError
 from app.intelligence.models import SyncRun, VideoDailyStat, YouTubeVideo
 from app.intelligence.policy import statistical_expiry
 from app.intelligence.source_timing import SOURCE_TIMING, fresh_source_timing
-from app.intelligence.collection import RETENTION_DEFINITION, RETENTION_WINDOWS, TRAFFIC_WINDOWS
-from app.intelligence.youtube_client import METRICS, RETENTION_METRICS, TRAFFIC_SOURCE_DIMENSION, TRAFFIC_SOURCE_METRICS
+from app.intelligence.collection import (
+    REACH_DEFINITION, REACH_JOB_KIND, REACH_KIND, REACH_SOURCE, RETENTION_DEFINITION, RETENTION_WINDOWS, TRAFFIC_WINDOWS,
+)
+from app.intelligence.youtube_client import (
+    METRICS, REACH_METRICS, RETENTION_METRICS, TRAFFIC_SOURCE_DIMENSION, TRAFFIC_SOURCE_METRICS,
+)
 from app.intelligence.video_formats import content_format
 
 
@@ -53,7 +57,54 @@ def ingest_video(db: Session, channel_id: int, item: dict[str, Any], observed: d
 
 
 def save_report(db: Session, run: SyncRun, config: Settings, kind, start, end, rows, observed, video_id=None,
-                *, error: YouTubeError | None = None, attempts: int | None = None, missing_reason: str | None = None) -> None:
+                *, error: YouTubeError | None = None, attempts: int | None = None, missing_reason: str | None = None,
+                job_id: str | None = None, report_id: str | None = None, report_create_time: str | None = None) -> None:
+    if kind == REACH_JOB_KIND:
+        run.missing_reports = [*run.missing_reports, {
+            "kind": REACH_JOB_KIND, "reason": missing_reason or "JOB_CREATED", "jobId": job_id,
+        }]
+        return
+    if kind == REACH_KIND:
+        if error:
+            record = {"kind": REACH_KIND, "start": str(start), "end": str(end), **error.details()}
+            if report_id:
+                record["reportId"] = report_id
+            run.missing_reports = [*run.missing_reports, record]
+            return
+        days = {date.fromisoformat(row["day"]) for row in rows} if rows else {start}
+        for day in days:
+            db.execute(delete(VideoDailyStat).where(
+                VideoDailyStat.channel_id == run.channel_id, VideoDailyStat.kind == REACH_KIND,
+                VideoDailyStat.period_start == day, VideoDailyStat.period_end == day,
+            ))
+        db.flush()
+        expiry = statistical_expiry(observed, config)
+        if rows:
+            for row in rows:
+                day = date.fromisoformat(row["day"])
+                selected_id = row["video"]
+                db.add(VideoDailyStat(
+                    channel_id=run.channel_id, video_id=selected_id, sync_run_id=run.id, kind=REACH_KIND,
+                    dimension_key=f'{row["day"]}:{selected_id}:', period_start=day, period_end=day,
+                    source=REACH_SOURCE, definition_version=REACH_DEFINITION,
+                    dimensions={"day": row["day"], "video": selected_id,
+                                "reportId": row["reportId"], "reportCreateTime": row["reportCreateTime"]},
+                    values={metric: row.get(metric) for metric in REACH_METRICS},
+                    missing_reasons={metric: "UNAVAILABLE" for metric in REACH_METRICS if row.get(metric) is None},
+                    observed_at=observed, expires_at=expiry,
+                ))
+        else:
+            missing = missing_reason or "NO_ROWS"
+            db.add(VideoDailyStat(
+                channel_id=run.channel_id, video_id=None, sync_run_id=run.id, kind=REACH_KIND,
+                dimension_key=f"{start}::", period_start=start, period_end=start,
+                source=REACH_SOURCE, definition_version=REACH_DEFINITION,
+                dimensions={"reportId": report_id, "reportCreateTime": report_create_time},
+                values={metric: None for metric in REACH_METRICS},
+                missing_reasons={metric: missing for metric in REACH_METRICS},
+                observed_at=observed, expires_at=expiry,
+            ))
+        return
     metrics = RETENTION_METRICS if kind in RETENTION_WINDOWS else TRAFFIC_SOURCE_METRICS if kind in TRAFFIC_WINDOWS else METRICS
     if error:
         details = error.details()

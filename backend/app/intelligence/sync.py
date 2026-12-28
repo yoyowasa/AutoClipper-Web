@@ -6,7 +6,9 @@ from rq.timeouts import JobTimeoutException
 
 from app.config import Settings, get_settings
 from app.db import SessionLocal
-from app.intelligence.collection import INITIAL_WINDOWS, RETENTION_DEFINITION, RETENTION_FINAL, RETENTION_WINDOWS, collect_reports
+from app.intelligence.collection import (
+    INITIAL_WINDOWS, REACH_KIND, RETENTION_DEFINITION, RETENTION_FINAL, RETENTION_WINDOWS, collect_reports, parse_rfc3339,
+)
 from app.intelligence.common import YouTubeError, now
 from app.intelligence.credentials import load_credentials
 from app.intelligence.dashboard_reports import native_window, valid_stat
@@ -112,16 +114,39 @@ def run_youtube_sync(run_id: str, *, session_factory: Callable[[], Session] = Se
                         cast(SyncRun.missing_reports, String).contains(RETENTION_FINAL, autoescape=True)))
                     for item in items if item.get("reason") == RETENTION_FINAL
                 }
+                reach_report_ids = set()
+                reach_create_times = {}
+                for row in db.scalars(select(VideoDailyStat).where(
+                    VideoDailyStat.channel_id == channel.id, VideoDailyStat.kind == REACH_KIND,
+                )):
+                    dims = row.dimensions or {}
+                    saved_report_id = dims.get("reportId")
+                    if isinstance(saved_report_id, str) and saved_report_id:
+                        reach_report_ids.add(saved_report_id)
+                    saved_create_time = dims.get("reportCreateTime")
+                    if isinstance(saved_create_time, str) and saved_create_time:
+                        try:
+                            parsed_time = parse_rfc3339(saved_create_time)
+                        except ValueError:
+                            continue
+                        existing_time = reach_create_times.get(row.period_start)
+                        if existing_time is None or parsed_time > existing_time:
+                            reach_create_times[row.period_start] = parsed_time
+                tracked_video_ids = set(known) | {video.id for video in videos}
                 start, end, last, reports, pending = collect_reports(
                     client, channel.external_id, videos, stamp, pending=pending, saved_initial=saved_initial, retention_states=states,
                     retention_final=final_windows,
                     previous_last=previous.last_report_date if previous else None,
+                    tracked_video_ids=tracked_video_ids,
+                    reach_report_ids=reach_report_ids,
+                    reach_create_times=reach_create_times,
                     before_optional=lambda: refresh_source_timings(
                         db, storage, client, videos, descriptions, stamp, own_channels, own_ids))
             db.flush()
             for report in reports:
                 save_report(db, run, settings, report.kind, report.start, report.end, report.rows, stamp, report.video_id,
-                            error=report.error, attempts=report.attempts, missing_reason=report.missing_reason)
+                            error=report.error, attempts=report.attempts, missing_reason=report.missing_reason,
+                            job_id=report.job_id, report_id=report.report_id, report_create_time=report.report_create_time)
             if pending:
                 run.missing_reports = [*run.missing_reports, {"kind": "pending_reports", "reason": "SYNC_LIMIT", "requests": pending}]
             channel.name, channel.metadata_updated_at, channel.last_sync_at = identity["snippet"]["title"], stamp, stamp

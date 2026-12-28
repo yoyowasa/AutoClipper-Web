@@ -1,9 +1,15 @@
+import csv
+import io
+import math
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from app.intelligence.common import YouTubeError
 from app.intelligence.youtube_client import (
-    INITIAL_LIMIT, REPORT_PAGE_SIZE, RETENTION_DIMENSION, RETENTION_METRICS, TRAFFIC_SOURCE_DIMENSION, YouTubeClient,
+    INITIAL_LIMIT, REACH_METRICS, REACH_REPORT_TYPE, REPORT_PAGE_SIZE, RETENTION_DIMENSION, RETENTION_METRICS,
+    TRAFFIC_SOURCE_DIMENSION, YouTubeClient,
 )
 from app.intelligence.evaluation_rules import PACIFIC, initial_window
 
@@ -11,6 +17,13 @@ from app.intelligence.evaluation_rules import PACIFIC, initial_window
 RETENTION_WINDOWS = {"retention7": 7, "retention30": 30}
 INITIAL_WINDOWS = {"first30": 30, "first7": 7}
 TRAFFIC_WINDOWS = frozenset({"traffic_current", "traffic_previous", "traffic_day"})
+REACH_KIND = "reach_day"
+REACH_JOB_KIND = "reach_job"
+REACH_KINDS = frozenset({REACH_KIND, REACH_JOB_KIND})
+REACH_SOURCE = "youtube_reporting"
+REACH_DEFINITION = REACH_REPORT_TYPE
+REACH_LIMIT = 10
+REACH_CSV_COLUMNS = frozenset({"date", "channel_id", "video_id", *REACH_METRICS})
 RETENTION_DEFINITION = "youtube-retention-v1"
 # Reports can silently truncate endDate. Allow the documented 48–72 hour
 # processing delay after the last Pacific day has fully ended.
@@ -44,6 +57,108 @@ class CollectedReport:
     error: YouTubeError | None = None
     attempts: int | None = None
     missing_reason: str | None = None
+    job_id: str | None = None
+    report_id: str | None = None
+    report_create_time: str | None = None
+
+
+Rfc3339Timestamp = tuple[datetime, str]
+_RFC3339_FRACTION_RE = re.compile(r"\.(\d+)(?=(?:[Zz]|[+-]\d{2}:?\d{2})$)")
+
+
+def parse_rfc3339(value: Any) -> Rfc3339Timestamp:
+    if not isinstance(value, str) or not value:
+        raise ValueError("invalid timestamp")
+    match = _RFC3339_FRACTION_RE.search(value)
+    if match:
+        fraction = match.group(1).rstrip("0")
+        whole = value[:match.start()] + value[match.end():]
+    else:
+        fraction = ""
+        whole = value
+    if "." in whole or "," in whole:
+        raise ValueError("invalid timestamp")
+    parsed = datetime.fromisoformat(whole.replace("Z", "+00:00").replace("z", "+00:00"))
+    if parsed.tzinfo is None or parsed.microsecond != 0:
+        raise ValueError("missing timezone" if parsed.tzinfo is None else "invalid timestamp")
+    return parsed.astimezone(UTC), fraction
+
+
+def _parse_reach_date(value: str) -> date:
+    if re.fullmatch(r"\d{8}", value):
+        return date(int(value[:4]), int(value[4:6]), int(value[6:8]))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return date.fromisoformat(value)
+    raise ValueError("invalid date")
+
+
+def _parse_reach_csv(csv_text: str, external_id: str, tracked_video_ids: set[str],
+                     report_id: str, create_time: str) -> tuple[list[dict], int]:
+    try:
+        reader = csv.reader(io.StringIO(csv_text.lstrip("\ufeff")), strict=True)
+        header = next(reader, None)
+        if not header:
+            raise YouTubeError("INVALID_RESPONSE")
+        columns = [col.strip() for col in header]
+        if not REACH_CSV_COLUMNS.issubset(columns):
+            raise YouTubeError("INVALID_RESPONSE")
+        indices: dict[str, int] = {}
+        for index, name in enumerate(columns):
+            if name in REACH_CSV_COLUMNS:
+                if name in indices:
+                    raise YouTubeError("INVALID_RESPONSE")
+                indices[name] = index
+        min_len = max(indices.values()) + 1
+        rows: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        raw_row_count = 0
+        for raw_row in reader:
+            if not raw_row:
+                continue
+            if len(raw_row) < min_len:
+                raise YouTubeError("INVALID_RESPONSE")
+            raw_row_count += 1
+            try:
+                day = _parse_reach_date(raw_row[indices["date"]].strip())
+            except ValueError:
+                raise YouTubeError("INVALID_RESPONSE") from None
+            raw_impressions = raw_row[indices["video_thumbnail_impressions"]].strip()
+            if raw_impressions == "":
+                impressions = None
+            elif re.fullmatch(r"\d+", raw_impressions):
+                impressions = int(raw_impressions)
+            else:
+                raise YouTubeError("INVALID_RESPONSE")
+            raw_ctr = raw_row[indices["video_thumbnail_impressions_ctr"]].strip()
+            if raw_ctr == "":
+                ctr = None
+            else:
+                try:
+                    ctr = float(raw_ctr)
+                except ValueError:
+                    raise YouTubeError("INVALID_RESPONSE") from None
+                if not math.isfinite(ctr) or ctr < 0:
+                    raise YouTubeError("INVALID_RESPONSE")
+            row_channel = raw_row[indices["channel_id"]].strip()
+            row_video = raw_row[indices["video_id"]].strip()
+            if row_channel != external_id or row_video not in tracked_video_ids:
+                continue
+            day_str = day.isoformat()
+            key = (day_str, row_video)
+            if key in seen:
+                raise YouTubeError("INVALID_RESPONSE")
+            seen.add(key)
+            rows.append({
+                "day": day_str,
+                "video": row_video,
+                "reportId": report_id,
+                "reportCreateTime": create_time,
+                "video_thumbnail_impressions": impressions,
+                "video_thumbnail_impressions_ctr": ctr,
+            })
+    except csv.Error:
+        raise YouTubeError("INVALID_RESPONSE") from None
+    return rows, raw_row_count
 
 
 def split_video_day_requests(video_ids: list[str], start: date, end: date) -> list[ReportRequest]:
@@ -107,12 +222,15 @@ def resume_requests(videos, last, previous_last, pending, saved_initial):
 
 def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: datetime, *,
                     pending: list[dict] | None = None, retention_states=None, retention_final=(),
-                    previous_last=None, before_optional=None, saved_initial=()):
+                    previous_last=None, before_optional=None, saved_initial=(),
+                    tracked_video_ids=None, reach_report_ids=(), reach_create_times=None):
     """The basic collect_self periods; no diagnosis/derived metrics/deep reports."""
     end = stamp.replace(tzinfo=UTC).astimezone(PACIFIC).date() - timedelta(days=1)
     start = end - timedelta(days=59)
     reports = []
-    pending = [item for item in (pending or []) if item["kind"] not in RETENTION_WINDOWS and item["kind"] not in TRAFFIC_WINDOWS]
+    pending = [item for item in (pending or [])
+               if item["kind"] not in RETENTION_WINDOWS and item["kind"] not in TRAFFIC_WINDOWS
+               and item["kind"] not in REACH_KINDS]
 
     def fetch(kind, begin, finish, dimensions=""):
         rows = client.report(external_id, begin, finish, dimensions)
@@ -154,6 +272,8 @@ def collect_reports(client: YouTubeClient, external_id: str, videos, stamp: date
             video_rows = [row for row in rows if row.get("video", video_id) == video_id]
             reports.append(CollectedReport(request.kind, request.start, request.end, video_rows, video_id, error))
     reports.extend(collect_traffic_sources(client, external_id, start, end, last))
+    tracked = set(tracked_video_ids) if tracked_video_ids is not None else {video.id for video in videos}
+    reports.extend(collect_reach_reports(client, external_id, end, tracked, set(reach_report_ids), reach_create_times or {}))
     reports.extend(collect_retention(client, external_id, videos, end, last, retention_states or {}, retention_final))
     return start, end, last, reports, checkpoint
 
@@ -184,6 +304,119 @@ def collect_traffic_sources(client: YouTubeClient, external_id: str, start: date
             reports.append(CollectedReport(kind, begin, finish, [], error=YouTubeError("INVALID_RESPONSE")))
             continue
         reports.append(CollectedReport(kind, begin, finish, rows))
+    return reports
+
+
+def collect_reach_reports(client: YouTubeClient, external_id: str, end: date, tracked_video_ids: set[str],
+                          saved_report_ids: set[str],
+                          saved_create_times: dict[date, Rfc3339Timestamp]) -> list[CollectedReport]:
+    before = client.requests
+    try:
+        jobs = client.reporting_jobs()
+    except YouTubeError as failure:
+        if failure.code == "RECONNECT_REQUIRED":
+            raise
+        if failure.code == "SYNC_LIMIT" and client.requests == before:
+            return []
+        return [CollectedReport(REACH_KIND, end, end, [], error=failure)]
+    matching = [job for job in jobs if isinstance(job, dict) and job.get("reportTypeId") == REACH_REPORT_TYPE]
+    if not matching:
+        before = client.requests
+        try:
+            created = client.create_reporting_job()
+        except YouTubeError as failure:
+            if failure.code == "RECONNECT_REQUIRED":
+                raise
+            if failure.code == "SYNC_LIMIT" and client.requests == before:
+                return []
+            return [CollectedReport(REACH_KIND, end, end, [], error=failure)]
+        job_id = created.get("id")
+        if not isinstance(job_id, str) or not job_id:
+            return [CollectedReport(REACH_KIND, end, end, [], error=YouTubeError("INVALID_RESPONSE"))]
+        return [CollectedReport(REACH_JOB_KIND, end, end, [], missing_reason="JOB_CREATED", job_id=job_id)]
+    try:
+        selected_job = min(matching, key=lambda job: (parse_rfc3339(job.get("createTime")), str(job.get("id") or "")))
+        job_id = selected_job.get("id")
+        if not isinstance(job_id, str) or not job_id:
+            raise ValueError("missing job id")
+    except ValueError:
+        return [CollectedReport(REACH_KIND, end, end, [], error=YouTubeError("INVALID_RESPONSE"))]
+    before = client.requests
+    try:
+        raw_reports = client.reporting_job_reports(job_id)
+    except YouTubeError as failure:
+        if failure.code == "RECONNECT_REQUIRED":
+            raise
+        if failure.code == "SYNC_LIMIT" and client.requests == before:
+            return []
+        return [CollectedReport(REACH_KIND, end, end, [], error=failure)]
+    by_period: dict[tuple[Rfc3339Timestamp, Rfc3339Timestamp], tuple[Rfc3339Timestamp, str, date, str, str]] = {}
+    has_invalid_item = False
+    for item in raw_reports:
+        if not isinstance(item, dict):
+            has_invalid_item = True
+            continue
+        report_id = item.get("id")
+        download_url = item.get("downloadUrl")
+        create_time_str = item.get("createTime")
+        if not isinstance(report_id, str) or not report_id or not isinstance(download_url, str) or not download_url:
+            has_invalid_item = True
+            continue
+        try:
+            start_dt = parse_rfc3339(item.get("startTime"))
+            end_dt = parse_rfc3339(item.get("endTime"))
+            create_dt = parse_rfc3339(create_time_str)
+        except ValueError:
+            has_invalid_item = True
+            continue
+        if report_id in saved_report_ids:
+            continue
+        period_key = (start_dt, end_dt)
+        current = by_period.get(period_key)
+        candidate = (create_dt, report_id, start_dt[0].date(), create_time_str, download_url)
+        if current is None or (create_dt, report_id) > (current[0], current[1]):
+            by_period[period_key] = candidate
+    candidates = []
+    for (start_dt, _), (create_dt, report_id, report_day, create_time_str, download_url) in by_period.items():
+        saved_time = saved_create_times.get(report_day)
+        if saved_time is not None and create_dt <= saved_time:
+            continue
+        candidates.append((start_dt, create_dt, report_id, report_day, create_time_str, download_url))
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    reports: list[CollectedReport] = []
+    if has_invalid_item:
+        reports.append(CollectedReport(REACH_KIND, end, end, [], error=YouTubeError("INVALID_RESPONSE")))
+    for _, _, report_id, report_day, create_time_str, download_url in candidates[:REACH_LIMIT]:
+        before = client.requests
+        try:
+            csv_text = client.download_reporting_csv(download_url)
+            rows, raw_row_count = _parse_reach_csv(csv_text, external_id, tracked_video_ids, report_id, create_time_str)
+        except YouTubeError as failure:
+            if failure.code == "RECONNECT_REQUIRED":
+                raise
+            if failure.code == "SYNC_LIMIT":
+                if client.requests > before:
+                    reports.append(CollectedReport(REACH_KIND, report_day, report_day, [], error=failure, report_id=report_id))
+                return reports
+            reports.append(CollectedReport(REACH_KIND, report_day, report_day, [], error=failure, report_id=report_id))
+            if failure.code in {"QUOTA_EXCEEDED", "SERVICE_DISABLED"}:
+                return reports
+            continue
+        except (ValueError, csv.Error):
+            reports.append(CollectedReport(
+                REACH_KIND, report_day, report_day, [], error=YouTubeError("INVALID_RESPONSE"), report_id=report_id,
+            ))
+            continue
+        if rows:
+            reports.append(CollectedReport(
+                REACH_KIND, report_day, report_day, rows, report_id=report_id, report_create_time=create_time_str,
+            ))
+        else:
+            reason = "NO_ROWS" if raw_row_count == 0 else "NO_TRACKED_VIDEO_ROWS"
+            reports.append(CollectedReport(
+                REACH_KIND, report_day, report_day, [], missing_reason=reason,
+                report_id=report_id, report_create_time=create_time_str,
+            ))
     return reports
 
 
