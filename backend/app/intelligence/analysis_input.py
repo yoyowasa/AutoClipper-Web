@@ -13,7 +13,7 @@ from app.intelligence.analysis_budget import fit_analysis_budget
 from app.intelligence.analysis_prompt import PROMPT_VERSION
 from app.intelligence.analysis_cohort import select_video_cohort
 from app.intelligence.analysis_reports import REPORT_DEFAULTS, native_report, reports_for_video, within_input_period
-from app.intelligence.collection import RETENTION_WINDOWS
+from app.intelligence.collection import RETENTION_WINDOWS, TRAFFIC_WINDOWS
 from app.intelligence.dashboard_reports import valid_stat
 from app.intelligence.models import Channel, ChannelConnection, SyncRun, VideoDailyStat, YouTubeVideo
 from app.intelligence.policy import statistical_expiry
@@ -186,7 +186,8 @@ def build_analysis_input(db: Session, paths: StoragePaths, config: Settings, cha
         "metric_units": UNITS, "input_scope": scope, "deduplicated_reports": duplicate_reports,
         "format_videos": {format: [id for id, video in videos.items() if video["format"] == format]
                           for format in ("shorts", "videoondemand", "live", "unknown")},
-        "missing_reports": [{key: value for key, value in item.items() if key != "requests"} for item in batch.missing_reports],
+        "missing_reports": [{key: value for key, value in item.items() if key != "requests"}
+                            for item in batch.missing_reports if item.get("kind") not in TRAFFIC_WINDOWS],
         "production_record_issues": len(issues),
         "unavailable_reports": ["format_channel_aggregates", "traffic_sources", "impressions", "CTR", "swipe_rate"],
         "weekly_trends": trends,

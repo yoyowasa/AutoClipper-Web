@@ -11,6 +11,9 @@ METRICS = ("views", "engagedViews", "estimatedMinutesWatched", "averageViewDurat
            "likes", "comments", "shares", "subscribersGained", "subscribersLost")
 RETENTION_DIMENSION = "elapsedVideoTimeRatio"
 RETENTION_METRICS = ("audienceWatchRatio", "relativeRetentionPerformance")
+TRAFFIC_SOURCE_DIMENSION = "insightTrafficSourceType"
+TRAFFIC_SOURCE_DIMENSIONS = frozenset({TRAFFIC_SOURCE_DIMENSION, f"day,{TRAFFIC_SOURCE_DIMENSION}"})
+TRAFFIC_SOURCE_METRICS = ("views", "engagedViews", "estimatedMinutesWatched")
 MAX_REQUESTS = 90
 DISCOVERY_LIMIT = 200
 INITIAL_LIMIT = 50
@@ -110,9 +113,12 @@ class YouTubeClient:
 
     def report(self, channel_id: str, start: date, end: date, dimensions: str = "", video_ids: list[str] | None = None):
         retention = dimensions == RETENTION_DIMENSION
-        metrics = RETENTION_METRICS if retention else METRICS
+        traffic = dimensions in TRAFFIC_SOURCE_DIMENSIONS
+        metrics = RETENTION_METRICS if retention else TRAFFIC_SOURCE_METRICS if traffic else METRICS
         single_page = dimensions in {"day,video", RETENTION_DIMENSION}
         if retention and (not video_ids or len(video_ids) != 1 or end < start):
+            raise YouTubeError("API_BAD_REQUEST")
+        if traffic and (video_ids or end < start):
             raise YouTubeError("API_BAD_REQUEST")
         if dimensions == "day,video" and (not video_ids or end < start
                 or len(video_ids) * ((end - start).days + 1) > REPORT_PAGE_SIZE):
