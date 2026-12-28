@@ -35,6 +35,7 @@
 - 元動画をアップロードし、自動選定または手動範囲指定で制作する。新規画面は合計本数（1〜36、既定5）と形式別の最低本数（既定0）を指定し、残りをAIが振り分ける。手動指定・キープも本数に含め、弱い候補で不足を埋めない。旧ジョブの形式別固定本数（`fixed`）は互換として残る。[画面の既定値](../frontend/components/SettingsPanel.tsx)、[設定スキーマ](../backend/app/schemas.py)、[PR #104](https://github.com/yoyowasa/AutoClipper-Web/pull/104)
 - 通常は90秒〜10分を基本とし、AIが内容上の理由を記録する場合は最長30分。人の範囲調整も90秒〜30分で、10分超に理由入力は求めない。探索設定の通常最小・最大は90〜600秒のまま。[尺ルール](../backend/app/duration_rules.py)、[PR #117](https://github.com/yoyowasa/AutoClipper-Web/pull/117)
 - ショートの本編上限は既定75秒、設定可能範囲1〜180秒。フック映像は別枠で0.5〜3秒、完成尺は最大で本編上限＋3秒になる。最低尺の設定は探索の目安で、通常と共通の固定最低尺は設けない。[尺ルール](../backend/app/duration_rules.py)、[PR #131](https://github.com/yoyowasa/AutoClipper-Web/pull/131)
+- 通常の切り抜きにはフックを自動で付けない。確認画面からフック映像とフック文字を手動で付けられる。
 - 候補の再選定・キープ・不採用理由・範囲と種類の同時変更、字幕確認から切り抜き確認へ戻す導線がある。破棄して戻る操作と、保存済み編集を保って境界を再編集する操作は別。自動化モードは `manual / shadow / guarded / auto` を持つが、通常運用全体を人手ゼロとは扱わない。[切り抜きAPI](../backend/app/api/clip_plan.py)、[字幕確認API](../backend/app/api/jobs.py)、[PR #145](https://github.com/yoyowasa/AutoClipper-Web/pull/145)、[PR #146](https://github.com/yoyowasa/AutoClipper-Web/pull/146)
 
 ### 1.2 文字起こし・選定

@@ -1122,3 +1122,14 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 変更内容: Reporting API 用の要求(ジョブ一覧・作成・レポート一覧・`youtubereporting.googleapis.com` の `https` 限定CSV取得、403の `SERVICE_DISABLED` / `accessNotConfigured` 分類)を追加。流入元の後・維持率の前に `collect_reach_reports` を実行し、既存ジョブ(複数なら最古)を利用、無ければ作成して当回は取り込まない。未取得レポートを `startTime` 古い順に最大10本取得し、同日の `reach_day` (`source="youtube_reporting"`, `definition_version="channel_reach_basic_a1"`) を置き換えて保存する。登録外の動画・別チャンネル行は捨て、保存行が無いレポートは `NO_ROWS` / `NO_TRACKED_VIDEO_ROWS` の目印1行を保存。CTRはCSVの数値のまま保存。`analysis_input.py` の `missing_reports` から `reach_day` / `reach_job` を除外。スキーマ・スコープ・画面・中継は変更なし。
 - 検証(作業コピー、モックのみ): lock版 Ruff 0.16.10 通過、backend pytest 2714 passed。Codex 検証の指摘3点(CSVの例外・一覧の不正1件・作成時刻の小数秒)は修正済み。frontend は変更なしで未実行。CI・実APIは未確認。
 - 未解決・未確認: テスト実行とCI結果、稼働環境での実取得、遡及30日が reach レポートにも当てはまるか、Shortsフィード表示の扱い、CTRの単位、利用枠の上限。
+
+## 2026-12-29 task-277 通常の切り抜きには自動でフックを付けない
+
+- 目的: 通常の完成動画の冒頭に、本編途中の抜粋（フック映像）とフック文字が自動で入っていた（稼働環境の制作記録149件のうち、通常は11月以降の21本すべて）。通常ではフックを自動で作らない・付けないようにする。ショートと手動のフック編集は変えない。
+- 変更ファイル: `backend/app/scoring/title_hook_suggestions.py`、`frontend/components/TitleHookSuggestionPanel.tsx`、`frontend/lib/subtitleReview/hooks/useTitleHookSuggestions.ts`、`backend/tests/test_title_hook_suggestions.py`、`test_unknown_audience_hooks.py`、`test_choice_policy_application.py`、現行・到達仕様§1.1。
+- 変更内容: 指示文に「通常はフックを作らない」を追加し、版を `title_hook_suggestions_v13` に上げた。正規化で通常の3案はフック文字を空、フック映像をなしにする（通常サムネの場面はその前に計算し、値は変えない）。確認画面で通常の案を選んでも案のフックを入れない（旧版の案に残るフックと、手動で付けたフックはそのまま）。フック文字が空の案には表示秒数を出さない。
+- 学習: 学習の集団は作った版で分かれない。v12 と v13 の観測が同じ集団に合算されるテストを追加した。成績評価の表示は版ごとに別集団になる。
+- 実装: Codex（llmrouter job f7fda59e）。Codex の検証（c7b91522）の指摘2点（旧版の案を選ぶとフックが付く、一時フォルダの残り）を修正した。
+- 検証（作業コピー、ローカル）: lock と同じ Ruff 0.16.10 通過。backend pytest は Codex の実行で 2715 passed・1 failed（Windowsランチャーの子プロセス起動。制限のない環境では同テストを含む関連127件が成功）。frontend は lint・typecheck・test・build 通過。
+- 反映時: launcher・出力の形は変えていないため、中継の再起動は不要。DBスキーマ変更なし。確認待ちのジョブがあると、clip 確定時にタイトル・フック候補が作り直される。
+- 未確認: 制限のない環境での backend 全件の通し実行、確認画面の実表示、隔離環境での通常1本の書き出し、CI。反映前から通常に入っているフックは残る。

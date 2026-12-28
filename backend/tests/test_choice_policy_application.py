@@ -1,4 +1,5 @@
 import json
+from app.intelligence.choice_policy_evidence import policy_cohorts
 from app.intelligence.choice_policy_schema import ChoicePolicyValues
 from app.intelligence.choice_policy_runtime import freeze_job_policy, inherit_rendered_policy_evidence, record_policy_choices
 from app.intelligence.choice_policy_models import ChoicePolicyHead, ChoicePolicyVersion
@@ -18,6 +19,41 @@ def settings_for(**weights):
     values = ChoicePolicyValues().model_dump()
     values["weights"].update(weights)
     return {"_choicePolicies": {"short": {"id": "policy_test", **values}}}
+
+
+def test_title_hook_policy_versions_share_a_learning_cohort():
+    views = {"metrics": {"views": {"value": 100}}, "observedAt": "2026-12-29"}
+    groups = [
+        {
+            "id": f"group-{version}",
+            "character_preset_name": "キャラ",
+            "format": "normal",
+            "kind": "title_hook",
+            "role": "",
+            "option_values": {"intent": "factual"},
+            "source": "automatic",
+            "policy_version": f"title_hook_suggestions_{version}",
+            "observations": [
+                {
+                    "video_id": f"video-{version}",
+                    "evaluation": {
+                        "status": "reached",
+                        "first7": views,
+                        "first30": views,
+                        "evidence_ids": [],
+                    },
+                }
+            ],
+        }
+        for version in ("v12", "v13")
+    ]
+
+    cohort, = policy_cohorts({"groups": groups})
+    assert cohort["count"] == cohort["first7_count"] == cohort["total_count"] == 2
+    assert cohort["versions"] == {
+        "video-v12": "title_hook_suggestions_v12",
+        "video-v13": "title_hook_suggestions_v13",
+    }
 
 
 def test_framing_style_and_emphasis_priorities_preserve_caps_and_manual_values():

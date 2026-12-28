@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.posting_metadata import NORMAL_CLIP_PUBLICATION_TITLE_SUFFIX, PostTitleIntent, ensure_publication_title_suffix
 
 
-TITLE_HOOK_PROMPT_VERSION = "title_hook_suggestions_v12"
+TITLE_HOOK_PROMPT_VERSION = "title_hook_suggestions_v13"
 REPRESENTATIVE_FRAME_RATIOS = (0.12, 0.38, 0.62, 0.88)
 
 SYSTEM_PROMPT = """あなたは日本語動画の編集者です。
@@ -45,7 +45,7 @@ SYSTEM_PROMPT = """あなたは日本語動画の編集者です。
 
 【具体的な事実を引きにする生成・推薦基準】
 - 字幕で確かめられる数と単位・対象、素材や技法、時代の対比、作品と出来事のつながり自体が意外なら、
-  その事実を公開タイトルやフックの前半に置く。「数を隠すほうが気になる」とは限らない。
+  その事実を公開タイトルや、ショートではフックの前半に置く。「数を隠すほうが気になる」とは限らない。
 - 数字だけや文脈から切り離したセリフではなく、何が何点・何年なのか、何に何を使ったのかが単体で伝わるようにする。
   数量・修飾の範囲（以上／約など）は字幕の意味を保つ。字幕にない数値・人物・因果は足さない。
 - 同じ見どころの案を比較するときは、具体的な発見を伝える案を、対象や数を隠した一般的な疑問より優先して推薦する。
@@ -96,8 +96,9 @@ clipTypeがshortの場合は、次の基準をすべて適用する。
 
 【動画内タイトルとフック】
 - overlayTitle: 動画内表示用。最大2行を想定し、短く読みやすくする。
-- hookText: 冒頭から興味を引く短い文。publicationTitleの丸写しにしない。
-- hookSceneStart / hookSceneEnd: clip先頭を0秒とする相対秒。1.5〜3.0秒でclip内に収める。
+- clipTypeがnormalならhookTextは空文字、hookSceneStartとhookSceneEndはnullにする。通常はフックを作らず、公開タイトルと通常サムネに集中する。
+- ショートのhookText: 冒頭から興味を引く短い文。publicationTitleの丸写しにしない。
+- ショートのhookSceneStart / hookSceneEnd: clip先頭を0秒とする相対秒。1.5〜3.0秒でclip内に収める。
 根拠のあるフックを作れない案はhookTextを空文字、hookSceneStartとhookSceneEndをnullにしてください。
 挨拶、宣伝、長い前置きを優先しないでください。
 
@@ -492,6 +493,14 @@ def normalize_title_hook_suggestions(
             clip_duration=clip_duration,
             clip_type=clip_type,
         )
+        if clip_type == "normal":
+            suggestion = suggestion.model_copy(
+                update={
+                    "hook_text": "",
+                    "hook_scene_start": None,
+                    "hook_scene_end": None,
+                }
+            )
         if suggestion.hook_scene_start is None or suggestion.hook_scene_end is None:
             normalized.append(
                 suggestion.model_copy(

@@ -171,14 +171,19 @@ export function useTitleHookSuggestions(context: SubtitleReviewContext) {
       postMetadataSource: postMetadataSourceForProvider(suggestionResponse?.provider),
       postMetadataRevisionHash: suggestionResponse?.revisionHash ?? null,
       title: limitToTwoTextLines(suggestion.overlayTitle).slice(0, 80),
-      hookText: limitToTwoTextLines(suggestion.hookText).slice(0, 120),
-      hookDurationSeconds: clamp(suggestion.hookDurationSeconds, 1, 8),
-      hookSceneStart: hasValidHookScene
-        ? selectedClip.start + suggestedHookStart
-        : null,
-      hookSceneEnd: hasValidHookScene
-        ? selectedClip.start + suggestedHookEnd
-        : null,
+      // 通常は案からフックを入れない。旧版の案に残るフックも、手動で付けたフックもそのままにする。
+      ...(selectedClip.type === "normal"
+        ? {}
+        : {
+            hookText: limitToTwoTextLines(suggestion.hookText).slice(0, 120),
+            hookDurationSeconds: clamp(suggestion.hookDurationSeconds, 1, 8),
+            hookSceneStart: hasValidHookScene
+              ? selectedClip.start + suggestedHookStart
+              : null,
+            hookSceneEnd: hasValidHookScene
+              ? selectedClip.start + suggestedHookEnd
+              : null
+          }),
       thumbnailKicker: context.review?.subtitleOnlyAuto ? selectedClipContentDraft?.thumbnailKicker ?? "" :
         selectedClip.type === "normal"
           ? (suggestion.thumbnailKicker ?? "").trim().slice(0, 40)

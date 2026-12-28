@@ -39,7 +39,7 @@ def result_for(*hooks, recommended="model-a"):
     return result
 
 
-def test_known_prompt_uses_v12_base_without_unknown_clause():
+def test_known_prompt_uses_v13_base_without_unknown_clause():
     assert title_hook_system_prompt() == SYSTEM_PROMPT
     assert title_hook_system_prompt(audience_familiarity="known") == SYSTEM_PROMPT
     assert title_hook_system_prompt(audience_familiarity="unknown", clip_type="normal") == SYSTEM_PROMPT

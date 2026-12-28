@@ -167,7 +167,9 @@ export function TitleHookSuggestionPanel({
                   </dd>
                 </div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-neutral-600">
-                  <span>表示 {suggestion.hookDurationSeconds.toFixed(1)}秒</span>
+                  {suggestion.hookText ? (
+                    <span>表示 {suggestion.hookDurationSeconds.toFixed(1)}秒</span>
+                  ) : null}
                   <span>
                     区間 {hasHookScene(suggestion) && suggestion.hookSceneStart !== null && suggestion.hookSceneEnd !== null
                       ? `${formatSeconds(suggestion.hookSceneStart)}〜${formatSeconds(suggestion.hookSceneEnd)}（clip内）`
