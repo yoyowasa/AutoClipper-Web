@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.candidates.merge_boundaries import Candidate
 from app.candidates.select_candidates import CandidateSelection
 from app.db import Base, get_db
+from app.jobs.quality_gate import evaluate_content_quality_gate
 from app.jobs.queue import (
     get_enqueue_subtitle_review_preview,
     get_enqueue_title_hook_suggestions,
@@ -28,6 +29,7 @@ from app.jobs.title_hook_suggestions import (
     TITLE_HOOK_GENERATION_CANCELLED_ERROR,
     TitleHookDraftSegment,
     TitleHookSuggestionsDocument,
+    apply_recommended_title_hook_suggestions,
     build_title_hook_suggestion_input,
     generate_title_hook_suggestions_for_auto,
     load_title_hook_suggestions,
@@ -131,7 +133,7 @@ def _suggestion_result() -> TitleHookSuggestionResult:
 
 
 def test_short_prompt_requires_scroll_stop_package_ranking() -> None:
-    assert TITLE_HOOK_PROMPT_VERSION == "title_hook_suggestions_v12"
+    assert TITLE_HOOK_PROMPT_VERSION == "title_hook_suggestions_v13"
     assert "【ショート専用のタイトル・フック基準】" in SYSTEM_PROMPT
     assert "最初の0.3〜1秒" in SYSTEM_PROMPT
     assert "少なくとも6つの異なる切り口" in SYSTEM_PROMPT
@@ -1483,13 +1485,14 @@ def test_normalization_clamps_scenes_to_clip_range() -> None:
 
 
 def test_normalization_suffixes_only_normal_publication_titles() -> None:
+    result = _suggestion_result()
     normal = normalize_title_hook_suggestions(
-        _suggestion_result(),
+        result,
         clip_duration=20,
         clip_type="normal",
     )
     short = normalize_title_hook_suggestions(
-        _suggestion_result(),
+        result,
         clip_duration=20,
         clip_type="short",
     )
@@ -1503,6 +1506,17 @@ def test_normalization_suffixes_only_normal_publication_titles() -> None:
         for item in short
     )
     assert normal[0].overlay_title == short[0].overlay_title
+    assert [(item.hook_text, item.hook_scene_start, item.hook_scene_end) for item in normal] == [
+        ("", None, None),
+        ("", None, None),
+        ("", None, None),
+    ]
+    assert [item.hook_text for item in short] == [item.hook_text for item in result.suggestions]
+    assert [(item.hook_scene_start, item.hook_scene_end) for item in short] == [
+        (0.2, 2.2),
+        (17.0, 20.0),
+        (4.0, 5.5),
+    ]
     assert normal[0].thumbnail_kicker == "美学を考える"
     assert normal[0].thumbnail_line1 == "美しいものって"
     assert normal[0].thumbnail_line2 == "なんだろう？"
@@ -1510,10 +1524,46 @@ def test_normalization_suffixes_only_normal_publication_titles() -> None:
     assert normal[1].thumbnail_kicker
     assert normal[1].thumbnail_line1
     assert normal[1].thumbnail_frame_seconds == 20
+    assert normal[2].thumbnail_frame_seconds == 4.2
     assert all(item.thumbnail_kicker == "" for item in short)
     assert all(item.thumbnail_line1 == "" for item in short)
     assert all(item.thumbnail_line2 == "" for item in short)
     assert all(item.thumbnail_frame_seconds is None for item in short)
+
+
+def test_auto_quality_gate_accepts_normal_recommendation_without_hook(title_hook_api) -> None:
+    document = title_hook_api["review"]
+    clip = next(item for item in document.clips if item.type == "normal")
+    document.clips = [clip]
+    drafts = [
+        TitleHookDraftSegment(segmentId=segment.id, text=segment.text)
+        for segment in document.segments
+        if segment.id in clip.segment_ids
+    ]
+    request = build_title_hook_suggestion_input(document, clip.id, drafts, model="codex-default")
+    result = _suggestion_result()
+    result.suggestions[0].evidence_segment_ids = clip.segment_ids
+    suggestions = normalize_title_hook_suggestions(result, clip_type=clip.type, clip_duration=clip.duration)
+    artifact = queued_title_hook_suggestions(request).model_copy(
+        update={
+            "state": "ready",
+            "suggestions": suggestions,
+            "recommended_suggestion_id": suggestions[0].id,
+        }
+    )
+
+    apply_recommended_title_hook_suggestions(document, artifact)
+    decision = evaluate_content_quality_gate(
+        job_id=document.job_id,
+        document=document,
+        settings={},
+        mode="auto",
+        title_hook_evidence={clip.id: artifact},
+    )
+
+    assert (clip.hook_text, clip.hook_scene_start, clip.hook_scene_end) == ("", None, None)
+    check = next(item for item in decision.checks if item.code == "content.title_hook_semantics")
+    assert check.outcome == "pass"
 
 
 def test_generation_schema_requires_thumbnail_contract_in_same_suggestion() -> None:
