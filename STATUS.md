@@ -1122,3 +1122,14 @@ AutoClipper Web の開発状態、実装履歴、修正履歴、仕様変更、�
 - 変更内容: Reporting API 用の要求(ジョブ一覧・作成・レポート一覧・`youtubereporting.googleapis.com` の `https` 限定CSV取得、403の `SERVICE_DISABLED` / `accessNotConfigured` 分類)を追加。流入元の後・維持率の前に `collect_reach_reports` を実行し、既存ジョブ(複数なら最古)を利用、無ければ作成して当回は取り込まない。未取得レポートを `startTime` 古い順に最大10本取得し、同日の `reach_day` (`source="youtube_reporting"`, `definition_version="channel_reach_basic_a1"`) を置き換えて保存する。登録外の動画・別チャンネル行は捨て、保存行が無いレポートは `NO_ROWS` / `NO_TRACKED_VIDEO_ROWS` の目印1行を保存。CTRはCSVの数値のまま保存。`analysis_input.py` の `missing_reports` から `reach_day` / `reach_job` を除外。スキーマ・スコープ・画面・中継は変更なし。
 - 検証(作業コピー、モックのみ): lock版 Ruff 0.16.10 通過、backend pytest 2714 passed。Codex 検証の指摘3点(CSVの例外・一覧の不正1件・作成時刻の小数秒)は修正済み。frontend は変更なしで未実行。CI・実APIは未確認。
 - 未解決・未確認: テスト実行とCI結果、稼働環境での実取得、遡及30日が reach レポートにも当てはまるか、Shortsフィード表示の扱い、CTRの単位、利用枠の上限。
+
+## 2026-12-29 task-278 初期7日・30日に公開日を含める正本変更(文書のみ)
+
+- 目的: 初期7日・30日と視聴維持率の期間を「公開翌日から」から「公開日を0日目(0〜6日目・0〜29日目)」へ変える方針を正本に固定する。コードは未変更で、現行の動作は「公開翌日から」のまま。
+- 変更ファイル: `docs/INTELLIGENCE_SCHEDULING_EVALUATION.md`(「初期期間の定義変更(承認済み・未実装)」を追加)、`docs/INTELLIGENCE_YOUTUBE_SYNC.md`、`docs/INTELLIGENCE_DASHBOARD_TRIALS.md`、`docs/INTELLIGENCE_PRODUCTION_PERFORMANCE.md`、`docs/AUTOCLIPPER_CURRENT_AND_TARGET_SPEC_2026-09-25.md`(§2と§4の各1文に追記)、`STATUS.md`。§3・統合構想は変更なし。
+- 決定(2026-12-29 ユーザー承認): 維持率も同時に変更。0日目の時間数の差が6時間を超える比較は注記のみ(暫定値、除外しない)。週次分析は継続し、再取得中と明示して不足分は未判定。旧定義の行は保持し、新しい集計・分析・判定・改善試験への混入を禁止。過去の判定記録は書き換えない。
+- 根拠(稼働DBの読み取りだけ、ホロ、日別値がそろう123本): ショートは現行の中央値830.5に対し0〜6日目の合計2,094.5(2.46倍、0日目が60%)。通常は1,886に対し2,205(1.11倍)。順位相関はショート0.984・通常0.995で、動画どうしの順位はほぼ変わらない。
+- コードで確認した点: `initial_window` の変更だけでは足りない。`dashboard_reports.py` は公開翌日を独自計算、`production_aggregation.py` は期間が7日間かだけを確認、`analysis_reports.py`・`analysis_input.py` は初期期間・維持率の行を期間で絞らない。`analysis_prompt.py` に「公開翌日から」が3か所ある。
+- 再取得の試算(ホロ): 初期7日175・初期30日141・維持率7日171・維持率30日136。上限(初期期間50件・維持率20件・90要求)のままだと初期期間の再取得で同期が打ち切られ、その間は流入元・表示回数・維持率が進まない。量を抑えて約16日、抑えないと約23日。未検証。
+- 検証: 文書のみ。差分・リンク先の見出し・§3の不変を確認。アプリのテストは未実行。
+- 未解決: 実装(別タスク)、定義版の名称、そぴあの再取得件数、中継再起動の要否、表示回数の遡及取り込み(期限 2027-01-26ごろ)との順序。

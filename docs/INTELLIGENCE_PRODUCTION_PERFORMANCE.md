@@ -12,6 +12,7 @@ task-234では従来の初期7日属性集計に加え、`choiceHistory` の出�
 
 - 指標は公開翌日から7暦日（America/Los_Angeles）のAPI期間集計：views、averageViewPercentage、averageViewDuration、likes、subscribersGained。
 - 現行の指標定義版・タイムゾーンに一致する7日間の公式レポートだけを比較し、異なる定義・未知の形式を混ぜない。
+- 公開日を0日目とする7暦日への変更を承認済み(未実装)。現行の集計は期間が7日間かどうかだけを見ており、実装時に定義版と期間の一致で新旧を分ける。[初期期間の定義変更](INTELLIGENCE_SCHEDULING_EVALUATION.md#初期期間の定義変更承認済み未実装)。
 - 日ごとの平均を再平均しない。動画ごとの観測値の中央値、指標ごとの観測件数、同じチャンネル×形式の中央値、
   その中央値に対する比を計算する。比較先には制作記録が未結合の自チャンネル動画も含む。
 - 欠損は0にしない。比較先の中央値が0なら比はnull（BASELINE_ZERO）、欠損もnullと理由を残す。
