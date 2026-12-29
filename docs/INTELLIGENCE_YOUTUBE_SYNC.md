@@ -60,6 +60,8 @@ Clip Intelligenceのファイル・DB・認証情報は読み取り/参照だけ
 |視聴維持率|公開翌日から7暦日・30暦日（America/Los_Angeles）の固定窓。返却済みで有効な窓は再取得しない|
 |元配信日|制作記録の `source.url` を優先し、なければ説明文のYouTube動画リンクから自チャンネル動画を除き、外部動画が1件だけのときに特定する|
 
+初期7日・30日と視聴維持率の期間は、公開日を0日目とする定義(0〜6日目・0〜29日目)への変更を承認済み(未実装)。実装までは上の表の「公開翌日から」が動いている。定義・新旧の区別・再取得の量は[初期期間の定義変更](INTELLIGENCE_SCHEDULING_EVALUATION.md#初期期間の定義変更承認済み未実装)に従う。
+
 維持率は接続済みの本人チャンネルを対象とし、既存の `yt-analytics.readonly` で取得する。
 `reports.query` の `dimensions=elapsedVideoTimeRatio`、
 `metrics=audienceWatchRatio,relativeRetentionPerformance`、
